@@ -69,6 +69,8 @@ export interface LLMEndpoint extends SamplingParams {
    * サーバーの本文の上限 (Gufo は 8 MiB で 413) より十分小さくする (docs/in-context-vision-design.md §6)
    */
   visionImageBudgetBytes?: number;
+  /** Claude 系プロバイダの推論 effort (Claude Agent SDK / CLI 用) */
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
 }
 
 /**
@@ -635,6 +637,7 @@ export const CLAUDE_MODELS: readonly ClaudeModelEntry[] = [
   { id: "claude-opus-4-7", label: "Claude Opus 4.7", contextWindow: 200_000, cliAlias: "opus" },
   { id: "claude-opus-4-7[1m]", label: "Claude Opus 4.7 (1M context)", contextWindow: 1_000_000 },
   { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", contextWindow: 1_000_000, cliAlias: "sonnet" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 1_000_000, cliAlias: "haiku" },
   { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", contextWindow: 200_000, cliAlias: "haiku" },
 ];
 

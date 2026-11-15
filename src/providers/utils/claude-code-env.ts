@@ -7,5 +7,6 @@
  */
 export function claudeCodeEnv(maxTokens: number | undefined): NodeJS.ProcessEnv {
   if (!maxTokens) return process.env;
-  return { ...process.env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens) };
+  const effectiveMax = maxTokens < 1024 ? 1024 : maxTokens;
+  return { ...process.env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(effectiveMax) };
 }

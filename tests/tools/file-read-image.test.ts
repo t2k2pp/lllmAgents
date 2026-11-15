@@ -5,8 +5,10 @@ import { Jimp } from "jimp";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ROOT_ANCESTORS } from "../../src/agent/delegation-context.js";
 import { createSharedWorkspace, resolveWorkspacePath } from "../../src/agent/workspace-context.js";
-import { prepareImageForModel, readImageSize } from "../../src/tools/image-attachment.js";
+import { buildScreenshotGuidance, prepareImageForModel, readImageSize } from "../../src/tools/image-attachment.js";
 import { fileReadTool } from "../../src/tools/definitions/file-read.js";
+import { VisionService, createVisionTool, isDedicatedVisionEndpoint } from "../../src/tools/definitions/vision.js";
+import type { LLMProvider } from "../../src/providers/base-provider.js";
 import type { ImageInputState, ToolExecutionContext } from "../../src/tools/tool-registry.js";
 
 /** 先頭 (印 + IHDR) だけの PNG。 大きさの読み取りには十分 (中身は解けない) */
@@ -157,5 +159,57 @@ describe("readImageSize", () => {
     ]);
     expect(readImageSize(jpeg)).toEqual({ width: 40, height: 20 });
     expect(readImageSize(Buffer.from("not an image"))).toBeNull();
+  });
+});
+
+describe("in-context vision routing (vision_analyze & screenshot guidance)", () => {
+  it("buildScreenshotGuidance は mode=on なら file_read を案内し、それ以外は vision_analyze を案内する", () => {
+    const p = "/tmp/shot.png";
+    const onMsg = buildScreenshotGuidance(p, ON);
+    expect(onMsg).toContain("file_read");
+    expect(onMsg).not.toContain("vision_analyze");
+    expect(buildScreenshotGuidance(p, OFF)).toContain("vision_analyze");
+    expect(buildScreenshotGuidance(p, undefined)).toContain("vision_analyze");
+  });
+
+  it("isDedicatedVisionEndpoint は未設定や main と同じ接続先なら false、別モデルなら true", () => {
+    const main = { providerType: "llama-cpp" as const, baseUrl: "http://127.0.0.1:8080", model: "main-m" };
+    expect(isDedicatedVisionEndpoint(main, null)).toBe(false);
+    expect(isDedicatedVisionEndpoint(main, { ...main })).toBe(false);
+    expect(isDedicatedVisionEndpoint(main, { ...main, model: "gemma-vision" })).toBe(true);
+  });
+
+  it("専任 visionLLM が無く main が画像を見られるとき、vision_analyze も in-context 添付で返す", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vision-incontext-"));
+    try {
+      const png = path.join(dir, "s.png");
+      fs.writeFileSync(png, await renderLikePng(200, 150));
+      let visionCalled = 0;
+      const fakeProvider = {
+        async *chatWithVision() {
+          visionCalled++;
+          yield { type: "text" as const, text: "external" };
+          yield { type: "done" as const };
+        },
+      } as unknown as LLMProvider;
+
+      const svcSame = new VisionService(fakeProvider, "main-m", false);
+      const toolSame = createVisionTool(svcSame);
+      const resSame = await toolSame.execute({ image_path: png, prompt: "check layout" }, ON);
+      expect(resSame.success).toBe(true);
+      expect(resSame.images).toHaveLength(1);
+      expect(resSame.output).toContain("check layout");
+      expect(visionCalled).toBe(0);
+
+      const svcDedicated = new VisionService(fakeProvider, "gemma-vision", true);
+      const toolDedicated = createVisionTool(svcDedicated);
+      const resDedicated = await toolDedicated.execute({ image_path: png, prompt: "check layout" }, ON);
+      expect(resDedicated.success).toBe(true);
+      expect(resDedicated.images).toBeUndefined();
+      expect(resDedicated.output).toBe("external");
+      expect(visionCalled).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

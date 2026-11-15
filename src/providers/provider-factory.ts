@@ -152,6 +152,7 @@ function createProviderFromEndpoint(endpoint: LLMEndpoint | SecondLLMEndpoint, p
         }
         return new ClaudeAgentSdkProvider({
           model: endpoint.model,
+          effort: endpoint.effort,
         });
       }
 

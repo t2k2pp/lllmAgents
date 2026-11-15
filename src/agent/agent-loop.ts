@@ -183,6 +183,8 @@ import {
   getCurrentTodos,
   beginTodoRound,
 } from "../tools/definitions/todo-write.js";
+import { ClaudeAgentSdkProvider } from "../providers/claude-agent-sdk.js";
+import { runManagedSdkSession } from "./sdk-session-runner.js";
 
 /** 指紋を作るためだけに組み立てる送り方に渡す signal (送らないので切ることもない。 指紋は signal を含まない) */
 const NEVER_ABORTED = new AbortController().signal;
@@ -1182,6 +1184,8 @@ export class AgentLoop {
         let tokensIn: number | undefined;
         let tokensOut: number | undefined;
         let tokensCached: number | undefined;
+        let sdkResponseComplete = { called: false, summary: "", force: false };
+        let sdkHistoryCommitted = false;
         // 前回の本体呼び出しからの間に起きたこと (cache_miss の原因欄)。 再試行で送り直したときは合わせて持つ。
         let missCauses: CacheMissCauses = { reductionEventIds: [], rewriteReasons: [], sideCallPurposes: [] };
         // LLM呼び出しループ: 接続エラー時は自動リトライ、その他はユーザーに判断を委ねる
@@ -1253,10 +1257,7 @@ export class AgentLoop {
             // 次の P の土台 (送った時点の履歴の位置と書き換えの回数)。 応答の usage と組にして lastMainCall に残す
             const sentCount = this.history.getMessageCount();
             const sentRevision = this.history.getRevision();
-            const gen =
-              request.method === "chatWithTools"
-                ? this.provider.chatWithTools(request.params)
-                : this.provider.chat(request.params);
+            const useManagedSdk = this.rawProvider instanceof ClaudeAgentSdkProvider && toolDefs.length > 0;
 
             // LLM待機スピナー: リクエスト送信〜最初のチャンク受信まで
             // 文脈情報（msg数 / 直前ターンの送信トークン / contextWindow）も併記してブラックボックス化を防ぐ
@@ -1353,6 +1354,263 @@ export class AgentLoop {
               }
             };
 
+            const appendThinkingChunk = (text: string): void => {
+              if (!text) return;
+              stopWaitingSpinner();
+              if (this.streamingDisplay) {
+                if (!thinkingStarted) {
+                  thinkingStarted = true;
+                  process.stdout.write(chalk.gray("\n[思考]\n"));
+                }
+                process.stdout.write(chalk.gray(text));
+              } else {
+                startThinkingSpinner();
+              }
+              thinkingContent += text;
+            };
+
+            const appendTextChunk = (text: string): void => {
+              if (!text) return;
+              stopWaitingSpinner();
+              stopThinkingSpinner();
+              const displayText = filterThinkingTags(text);
+              if (this.streamingDisplay) {
+                if (displayText) {
+                  if (!hasStartedOutput) {
+                    hasStartedOutput = true;
+                    process.stdout.write(thinkingStarted ? chalk.gray("\n[/思考]\n\n") : "\n");
+                  }
+                  process.stdout.write(displayText);
+                }
+              } else if (displayText) {
+                visibleTextContent += displayText;
+                receivedTokens += displayText.split(/\s+/).length;
+                const columns = process.stderr.columns || process.stdout.columns || 80;
+                if (!hasStartedOutput) {
+                  hasStartedOutput = true;
+                  receivingStartTime = Date.now();
+                  const initialPreview = process.stderr.isTTY || process.stdout.isTTY ? visibleTextContent : "";
+                  const initialStatus = chalk.dim(
+                    formatBufferedResponseStatus(initialPreview, receivedTokens, 0, columns),
+                  );
+                  if (managedStatus) {
+                    thinkingStatusActive = true;
+                    screen.updateTransientStatus(initialStatus);
+                  } else {
+                    thinkingSpinner = createSpinner({ text: initialStatus, spinner: "dots" }).start();
+                  }
+                } else if (thinkingSpinner !== null || thinkingStatusActive) {
+                  const recvElapsed = (Date.now() - receivingStartTime) / 1000;
+                  const rate = recvElapsed > 0.3 ? Math.round(receivedTokens / recvElapsed) : 0;
+                  const status = chalk.dim(
+                    formatBufferedResponseStatus(visibleTextContent, receivedTokens, rate, columns),
+                  );
+                  if (managedStatus) screen.updateTransientStatus(status);
+                  else if (thinkingSpinner) thinkingSpinner.text = status;
+                }
+              }
+              textContent += text;
+            };
+
+            const trackVerificationAndEval = (tc: ToolCall): void => {
+              const name = tc.function.name;
+              if (name === "file_write" || name === "file_edit") {
+                try {
+                  const args = JSON.parse(tc.function.arguments ?? "{}");
+                  const filePath = (args.file_path ?? args.path ?? "") as string;
+                  if (filePath && isCodeFile(filePath) && !pendingVerification.includes(filePath)) {
+                    pendingVerification.push(filePath);
+                  }
+                  if (
+                    filePath &&
+                    (isCodeFile(filePath) || isDocumentFile(filePath)) &&
+                    !pendingEvalFiles.includes(filePath)
+                  ) {
+                    pendingEvalFiles.push(filePath);
+                  }
+                } catch {
+                  /* ignore */
+                }
+              } else if (name === "bash") {
+                pendingVerification = [];
+              }
+            };
+
+            if (useManagedSdk) {
+              const sdkProvider = this.rawProvider as ClaudeAgentSdkProvider;
+              const handlers = toolDefs
+                .map((td) => this.toolRegistry.get(td.function.name))
+                .filter((h): h is import("../tools/tool-registry.js").ToolHandler => h !== undefined);
+
+              const outcome = await runManagedSdkSession({
+                provider: sdkProvider,
+                model: this.model,
+                messages: this.history.getMessages(),
+                handlers,
+                toolExecutor: this.toolExecutor,
+                source: this.currentSource,
+                sessionKey: this.session.meta.id,
+                resetSession: !this.history.getRawMessages().some((m) => m.role === "assistant"),
+                maxTokens: request.params.maxTokens,
+                disableThinking: request.params.disableThinking,
+                signal: request.params.signal,
+                isAborted: () => this._aborted,
+                waitUntilRunning: () => this.runApiGate.waitUntilRunning(),
+                onBeforeToolCall: () => {
+                  stopWaitingSpinner();
+                  stopThinkingSpinner();
+                },
+                onThinking: (text) => appendThinkingChunk(text),
+                onText: (text) => appendTextChunk(text),
+                executeToolCall: async (tc) => {
+                  stopWaitingSpinner();
+                  stopThinkingSpinner();
+                  const run = await this.runToolWithUi(tc);
+                  if (!run) {
+                    return {
+                      result: { success: false, output: "", error: "Aborted" },
+                      outputForModel: "Error: Aborted",
+                    };
+                  }
+                  if (run.abortExecution) this._aborted = true;
+                  return { result: run.result, outputForModel: run.resultContent };
+                },
+              });
+
+              stopWaitingSpinner();
+              stopThinkingSpinner();
+              if (this.streamingDisplay && hasStartedOutput) process.stdout.write("\n");
+
+              if (this._aborted) {
+                if (this.streamingDisplay && hasStartedOutput) process.stdout.write("\n");
+                console.log(chalk.yellow("\n  (処理を中断しました)"));
+                this.appendAbortMarker(textContent);
+                this.recordSpanEnd("user_abort");
+                return;
+              }
+              if (outcome.error && outcome.subTurns.length === 0) {
+                throw new Error(outcome.error);
+              }
+
+              // サブターンごとに request / response / tool_result を時系列順で llmLogger と history へ記録
+              let lastNonEmptyText = "";
+              let lastThinking = "";
+              for (let i = 0; i < outcome.subTurns.length; i++) {
+                const sub = outcome.subTurns[i];
+                const isLast = i === outcome.subTurns.length - 1;
+                if (sub.text.trim()) lastNonEmptyText = sub.text;
+                if (sub.thinking.trim()) lastThinking = sub.thinking;
+                if (i > 0) {
+                  this.llmLogger.nextTurn();
+                  this.llmLogger.logRequest(this.history.getMessages(), this.model, toolDefs);
+                }
+
+                this.llmLogger.logResponse({
+                  model: this.model,
+                  thinking: sub.thinking || undefined,
+                  text: sub.text || undefined,
+                  toolCalls: sub.toolCalls.length > 0 ? sub.toolCalls : undefined,
+                  tokensIn: sub.tokensIn,
+                  tokensOut: sub.tokensOut,
+                  tokensCached: sub.tokensCached,
+                  finishReason: sub.toolCalls.length > 0 ? "tool_calls" : outcome.finishReason,
+                });
+
+                const executedCalls = sub.toolResults.map((tr) => tr.toolCall);
+                if (!isLast || executedCalls.length > 0) {
+                  this.history.addAssistantMessage(sub.text, executedCalls.length > 0 ? executedCalls : undefined, {
+                    thinking: sub.thinking || undefined,
+                  });
+                  for (const tr of sub.toolResults) {
+                    this.llmLogger.logToolResult({
+                      toolCallId: tr.toolCall.id,
+                      toolName: tr.toolCall.function.name,
+                      rawArguments: tr.toolCall.function.arguments ?? "{}",
+                      output: tr.result.output ?? "",
+                      success: tr.result.success,
+                      error: tr.result.error,
+                      durationMs: tr.durationMs,
+                    });
+                    this.history.addToolResult(tr.toolCall.id, tr.outputForModel);
+                    hasExecutedTools = true;
+                    windowCalls.push(`${tr.toolCall.function.name}:${tr.toolCall.function.arguments}`);
+                    trackVerificationAndEval(tr.toolCall);
+                  }
+                }
+              }
+
+              const promptTokens = outcome.usage.promptTokens ?? 0;
+              const outputTokens = outcome.usage.completionTokens ?? 0;
+              const cacheRead = outcome.usage.cachedTokens ?? 0;
+              const cacheCreation = outcome.usage.cacheCreationTokens ?? 0;
+              const recordedInput = promptTokens + cacheRead + cacheCreation;
+              const cost =
+                outcome.costUsd && outcome.costUsd > 0
+                  ? outcome.costUsd
+                  : globalCostCalculator.calculateForModelWithCacheBreakdown(
+                      this.model,
+                      promptTokens,
+                      outputTokens,
+                      cacheRead,
+                      cacheCreation,
+                    );
+
+              this.lastPromptTokens = recordedInput || this.lastPromptTokens;
+              tokensIn = promptTokens;
+              tokensOut = outputTokens;
+              tokensCached = cacheRead;
+              this.requestGrowth.noteMainCall(recordedInput, outputTokens);
+              this.noteMainOutput(outputTokens);
+              this.lastMainCall = {
+                history: this.history,
+                revision: this.history.getRevision(),
+                sentCount: this.history.getMessageCount(),
+                promptTokens: recordedInput,
+                outputTokens,
+              };
+              this.lastPromptSend = { kind: "main", promptTokens: recordedInput, fingerprint };
+              globalTokenTracker.record({
+                timestamp: new Date().toISOString(),
+                provider: this.provider.providerType,
+                model: this.model,
+                slot: "main",
+                inputTokens: recordedInput,
+                outputTokens,
+                cachedTokens: cacheRead,
+                estimatedCostUsd: cost,
+                sessionId: this.session.meta.id,
+              });
+              this.runStats.tokensIn += recordedInput;
+              this.runStats.tokensOut += outputTokens;
+              this.runStats.costUsd += cost;
+
+              const lastSub = outcome.subTurns[outcome.subTurns.length - 1];
+              const lastSubHadTools = (lastSub?.toolResults.length ?? 0) > 0;
+              textContent = lastSub?.text?.trim()
+                ? lastSub.text
+                : outcome.calledResponseComplete
+                  ? lastNonEmptyText || outcome.responseCompleteSummary || ""
+                  : "";
+              thinkingContent = lastSub?.thinking || lastThinking;
+              finishReason = outcome.finishReason;
+              toolCalls.length = 0;
+              hasStartedOutput = filterThinkingTags(textContent).trim().length > 0;
+              sdkHistoryCommitted = lastSubHadTools;
+              sdkResponseComplete = {
+                called: outcome.calledResponseComplete,
+                summary: outcome.responseCompleteSummary,
+                force: outcome.responseCompleteForce,
+              };
+              success = true;
+              connectionRetries = 0;
+              break;
+            }
+
+            const gen =
+              request.method === "chatWithTools"
+                ? this.provider.chatWithTools(request.params)
+                : this.provider.chat(request.params);
+
             for await (const chunk of abortableIterator(gen, () => this._aborted)) {
               if (process.env.LLM_DEBUG_HTTP && chunk.type === "text") {
                 console.error(
@@ -1372,94 +1630,10 @@ export class AgentLoop {
               }
               switch (chunk.type) {
                 case "thinking":
-                  // Qwen3等のthinkingモデル: reasoning_content を受信
-                  if (chunk.text) {
-                    stopWaitingSpinner();
-                    if (this.streamingDisplay) {
-                      // ストリーミングモード: グレーでリアルタイム表示
-                      if (!thinkingStarted) {
-                        thinkingStarted = true;
-                        process.stdout.write(chalk.gray("\n[思考]\n"));
-                      }
-                      process.stdout.write(chalk.gray(chunk.text));
-                    } else {
-                      // スピナーモード: "考え中... (Xs)" スピナー (経過時間付き)
-                      startThinkingSpinner();
-                    }
-                    thinkingContent += chunk.text;
-                  }
+                  appendThinkingChunk(chunk.text ?? "");
                   break;
                 case "text":
-                  if (chunk.text) {
-                    stopWaitingSpinner();
-                    if (process.env.LLM_DEBUG_HTTP) {
-                      console.error("[LLM_DEBUG_UI] response-preview waiting-spinner-stopped");
-                    }
-                    if (this.streamingDisplay) {
-                      // ストリーミングモード: リアルタイム表示
-                      stopThinkingSpinner();
-                      const displayText = filterThinkingTags(chunk.text);
-                      if (displayText) {
-                        if (!hasStartedOutput) {
-                          hasStartedOutput = true;
-                          // thinking直後なら区切り線を挿入
-                          if (thinkingStarted) {
-                            process.stdout.write(chalk.gray("\n[/思考]\n\n"));
-                          } else {
-                            process.stdout.write("\n");
-                          }
-                        }
-                        process.stdout.write(displayText);
-                      }
-                    } else {
-                      // スピナーモード: バッファリング + "受信中..." スピナー
-                      // 「考え中…」 から「受信中…」 への切替なので thinkingTimer も止める
-                      stopThinkingSpinner();
-                      if (process.env.LLM_DEBUG_HTTP) {
-                        console.error("[LLM_DEBUG_UI] response-preview thinking-spinner-stopped");
-                      }
-                      // <think>...</think> タグをフィルタリング（古いOllamaの場合contentに含まれる）
-                      const displayText = filterThinkingTags(chunk.text);
-                      if (process.env.LLM_DEBUG_HTTP) {
-                        console.error(`[LLM_DEBUG_UI] response-preview filtered chars=${displayText.length}`);
-                      }
-                      if (displayText) {
-                        visibleTextContent += displayText;
-                        receivedTokens += displayText.split(/\s+/).length;
-                        const columns = process.stderr.columns || process.stdout.columns || 80;
-                        if (!hasStartedOutput) {
-                          hasStartedOutput = true;
-                          receivingStartTime = Date.now();
-                          const initialPreview = process.stderr.isTTY || process.stdout.isTTY ? visibleTextContent : "";
-                          const initialStatus = chalk.dim(
-                            formatBufferedResponseStatus(initialPreview, receivedTokens, 0, columns),
-                          );
-                          if (process.env.LLM_DEBUG_HTTP) {
-                            console.error(
-                              `[LLM_DEBUG_UI] response-preview first-chunk chars=${visibleTextContent.length} ` +
-                                `stdoutTTY=${Boolean(process.stdout.isTTY)} stderrTTY=${Boolean(process.stderr.isTTY)} ` +
-                                `alternate=${screen.isAlternate()} exclusive=${screen.isExclusive()}`,
-                            );
-                          }
-                          if (managedStatus) {
-                            thinkingStatusActive = true;
-                            screen.updateTransientStatus(initialStatus);
-                          } else {
-                            thinkingSpinner = createSpinner({ text: initialStatus, spinner: "dots" }).start();
-                          }
-                        } else if (thinkingSpinner !== null || thinkingStatusActive) {
-                          const recvElapsed = (Date.now() - receivingStartTime) / 1000;
-                          const rate = recvElapsed > 0.3 ? Math.round(receivedTokens / recvElapsed) : 0;
-                          const status = chalk.dim(
-                            formatBufferedResponseStatus(visibleTextContent, receivedTokens, rate, columns),
-                          );
-                          if (managedStatus) screen.updateTransientStatus(status);
-                          else if (thinkingSpinner) thinkingSpinner.text = status;
-                        }
-                      }
-                    }
-                    textContent += chunk.text;
-                  }
+                  appendTextChunk(chunk.text ?? "");
                   break;
                 case "tool_call":
                   // 待機スピナー + thinking スピナーを停止
@@ -1685,6 +1859,39 @@ export class AgentLoop {
             console.log("\n" + filteredText);
           }
         };
+
+        if (sdkResponseComplete.called) {
+          flushAssistantText(this.getPendingSteeringCount() === 0);
+          if (!sdkHistoryCommitted && textContent.trim()) {
+            this.history.addAssistantMessage(textContent, undefined, { thinking: thinkingContent || undefined });
+          }
+          const summary = sdkResponseComplete.summary;
+          if (summary.length > 0) {
+            const bodyShown = assistantTextFlushed || (this.streamingDisplay && hasStartedOutput);
+            if (bodyShown) {
+              console.log("\n" + chalk.dim(`  [response_complete] ${summary}`));
+            } else {
+              this.events.emit("assistant_text", { text: summary, final: true });
+              this.runStats.finalText = summary;
+              console.log("\n" + (hasMarkdown(summary) ? renderMarkdown(summary) : summary));
+            }
+          }
+          if (this.currentMode === "goal-seek") {
+            const todos = getTodosCurrent();
+            const allDone = todos.length > 0 && todos.every((t) => t.status === "completed");
+            if (allDone) {
+              console.log(chalk.green(`  ✓ Goal Seek: acceptance 全項目達成 — mode 終了`));
+              this.pendingBoundary = "goal-achieved";
+              this.exitGoalSeek("completed");
+            } else if (sdkResponseComplete.force) {
+              console.log(chalk.yellow(`  ⚠ Goal Seek: force=true で強制完了 — mode 終了 (acceptance 未充足)`));
+              this.exitGoalSeek("abort");
+            }
+          }
+          if (applyPendingSteering("reply") > 0) continue;
+          this.recordSpanEnd("response_complete");
+          return;
+        }
 
         // finish_reason="length": max_tokensに達して出力が途中で切れた場合、自動的に続きを生成する
         // 安全ネット: vLLMがfinish_reason="stop"を誤って返す場合に備え、
@@ -2092,11 +2299,13 @@ export class AgentLoop {
           this.notice("info", `[自己点検 ${selfCheckRounds}/${MAX_SELF_CHECK_ROUNDS}] 検証未実施`);
           // self-check nudge は in-turn 専用 (終わった依頼の分は次の整理イベントで除く)。 thinking も保全。
           // 表示済みテキストは会話記録として保全する (displayed)。
-          this.history.addAssistantMessage(textContent, undefined, {
-            ephemeral: true,
-            thinking: thinkingContent,
-            displayed: assistantTextFlushed || (this.streamingDisplay && hasStartedOutput),
-          });
+          if (!sdkHistoryCommitted) {
+            this.history.addAssistantMessage(textContent, undefined, {
+              ephemeral: true,
+              thinking: thinkingContent,
+              displayed: assistantTextFlushed || (this.streamingDisplay && hasStartedOutput),
+            });
+          }
           this.history.addUserMessage(
             formatSelfCheck(
               selfCheckRounds,
@@ -2418,11 +2627,13 @@ export class AgentLoop {
               "info",
               `[自己点検 ${selfCheckRounds}/${MAX_SELF_CHECK_ROUNDS}] ToDo未完了 (${openTodos.length}/${allTodos.length})`,
             );
-            this.history.addAssistantMessage(textContent, undefined, {
-              ephemeral: true,
-              thinking: thinkingContent,
-              displayed: assistantTextFlushed || (this.streamingDisplay && hasStartedOutput),
-            });
+            if (!sdkHistoryCommitted) {
+              this.history.addAssistantMessage(textContent, undefined, {
+                ephemeral: true,
+                thinking: thinkingContent,
+                displayed: assistantTextFlushed || (this.streamingDisplay && hasStartedOutput),
+              });
+            }
             this.history.addUserMessage(
               formatSelfCheck(
                 selfCheckRounds,
@@ -2463,7 +2674,9 @@ export class AgentLoop {
           continue;
         }
         flushAssistantText(true);
-        this.history.addAssistantMessage(textContent, undefined, { thinking: thinkingContent });
+        if (!sdkHistoryCommitted) {
+          this.history.addAssistantMessage(textContent, undefined, { thinking: thinkingContent });
+        }
         this.recordSpanEnd("final_text_response");
         return;
       }
@@ -3732,34 +3945,29 @@ export class AgentLoop {
   }
 
   /** Execute a single tool call, returning whether to abort the rest of the run loop */
-  private async executeSingleTool(toolCall: ToolCall, batch: ToolResultBatch): Promise<boolean> {
-    if (!(await this.runApiGate.waitUntilRunning()) || this._aborted) return true;
+  private async runToolWithUi(toolCall: ToolCall): Promise<{
+    result: import("../tools/tool-registry.js").ToolResult;
+    resultContent: string;
+    durationMs: number;
+    abortExecution: boolean;
+  } | null> {
+    if (!(await this.runApiGate.waitUntilRunning()) || this._aborted) return null;
     const summary = formatToolCall(toolCall);
     this.events.emit("tool_start", { callId: toolCall.id, name: toolCall.function.name, summary });
     const spinner = createSpinner(chalk.dim(`  ${summary}...`)).start();
-    // 権限確認ダイアログがスピナーに隠れないよう、
-    // 確認が必要なツールではスピナーを一時停止してから execute する。
-    // execute 内部で permission check → inquirer prompt が走るため、
-    // スピナーが stdout を専有していると入力が見えなくなる。
-    // ask_user / exit_plan_mode は INHERENTLY_SAFE で permission ask されないが
-    // ツール内部で inquirer prompt を出すため同じく停止が必要。
     const toolName = toolCall.function.name;
     const isInteractiveTool = toolName === "ask_user" || toolName === "exit_plan_mode";
-    // 入れ子で独自スピナーを出すツール (second-llm-manager 等)。 外側スピナーと
-    // 二重アニメーションになり同じ行で点滅するため、 外側は静的行として残す。
     const isNestedSpinnerTool = toolName === "second_llm_agent";
     const needsApproval = this.permissions.getPermissionLevel(toolName) === "ask" && this.currentSource === "cli";
     let outerSpinnerPersisted = false;
     if (needsApproval || (isInteractiveTool && this.currentSource === "cli")) {
       spinner.stop();
     } else if (isNestedSpinnerTool && this.currentSource === "cli") {
-      // 依頼内容 (summary) は静的行として出しっぱなしにし、 進捗アニメは入れ子スピナーに一本化。
       spinner.stopAndPersist({ symbol: chalk.dim("↳"), text: chalk.dim(`  ${summary}`) });
       outerSpinnerPersisted = true;
     }
     const toolStartMs = Date.now();
 
-    // Phase 5 第10ラウンド: 対話必須ロック中は file_write/file_edit を tool 層で拒否
     const lockHit = this.checkDialogueLock(toolName);
     let result: import("../tools/tool-registry.js").ToolResult;
     if (lockHit) {
@@ -3781,13 +3989,10 @@ export class AgentLoop {
       error: result.success ? undefined : result.error,
     });
 
-    // Phase 5 第10ラウンド: 対話必須ロックの発動契機を判定
     this.maybeTriggerDialogueLock(toolName, result);
 
     if (result.success) {
-      // outerSpinnerPersisted の場合は既に summary を静的表示済 → 二重表示しない
       if (!outerSpinnerPersisted) spinner.succeed(chalk.dim(`  ${summary}`));
-      // ファイル変更時はカラーdiffを表示
       if (result.userDisplay) {
         this.renderUserDisplay(result.userDisplay);
       }
@@ -3799,26 +4004,11 @@ export class AgentLoop {
 
     let resultContent = result.success ? result.output : `Error: ${result.error}\n${result.output}`;
 
-    this.llmLogger.logToolResult({
-      toolCallId: toolCall.id,
-      toolName,
-      rawArguments: toolCall.function.arguments ?? "{}",
-      output: result.output ?? "",
-      success: result.success,
-      error: result.error,
-      durationMs: toolDurationMs,
-    });
-
-    // ID-001 §2 + §4 (2026-04-30): 段階的開示。 ツール初回使用時にガイドを末尾へ付加。
-    // verification / scopeStrict / delegation / secondLLM / obsidian の 5 種が tool-guides.ts に定義されている。
-    // Phase B-3: 能力ティアを渡して、 T3 では few-shot 例も追加注入する。
     const guide = getFirstUseGuide(toolCall.function.name, this.capability.tier);
     if (guide) {
       resultContent += "\n\n" + guide;
     }
 
-    // Phase D-3: T3 でツール失敗時、 該当エラーパターン用の failure few-shot を 1 度だけ末尾に注入。
-    // (toolName, errorPattern) ごとに 1 度のみ → 重複 spam 抑制。 D-2 (stuck-loop) より早く発動する。
     if (!result.success) {
       const failGuide = getFailureGuide(
         toolCall.function.name,
@@ -3826,23 +4016,40 @@ export class AgentLoop {
         this.capability.tier,
       );
       if (failGuide) resultContent += "\n\n" + failGuide;
-    }
-
-    // 1 件の上限と同じ応答の合計の上限に合わせて、 頭と尻尾を残して入れる (tool-result-limit.ts)
-    this.addLimitedToolResult(batch, toolCall, resultContent);
-    // 結果の画像は応答の結果を全部入れた後に 1 件にまとめて載せる (withToolBatch)
-    this.collectToolImages(toolName, result.images);
-
-    // P0-A: 失敗時に sliding-window で「同じ轍」 を検出して self-check 注入
-    if (!result.success) {
       const errMsg = (result.error ?? result.output ?? "").toString();
       this.maybeDetectStuckLoop(toolCall, errMsg, result.errorKind);
     }
-    // P1-A/B: bash 累積時間と plan/todo 過多を観測
     this.maybeWarnBashCumulative(toolCall, toolDurationMs);
     this.maybeWarnPlanTodoOveruse(toolCall);
 
-    return result.abortExecution === true;
+    return {
+      result,
+      resultContent,
+      durationMs: toolDurationMs,
+      abortExecution: result.abortExecution === true,
+    };
+  }
+
+  private async executeSingleTool(toolCall: ToolCall, batch: ToolResultBatch): Promise<boolean> {
+    const run = await this.runToolWithUi(toolCall);
+    if (!run) return true;
+
+    this.llmLogger.logToolResult({
+      toolCallId: toolCall.id,
+      toolName: toolCall.function.name,
+      rawArguments: toolCall.function.arguments ?? "{}",
+      output: run.result.output ?? "",
+      success: run.result.success,
+      error: run.result.error,
+      durationMs: run.durationMs,
+    });
+
+    // 1 件の上限と同じ応答の合計の上限に合わせて、 頭と尻尾を残して入れる (tool-result-limit.ts)
+    this.addLimitedToolResult(batch, toolCall, run.resultContent);
+    // 結果の画像は応答の結果を全部入れた後に 1 件にまとめて載せる (withToolBatch)
+    this.collectToolImages(toolCall.function.name, run.result.images);
+
+    return run.abortExecution;
   }
 
   /** Execute multiple tool calls with concurrency limit, returning whether to abort the run loop */

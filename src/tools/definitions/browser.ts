@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { PlaywrightManager } from "../../browser/playwright-manager.js";
+import { buildScreenshotGuidance } from "../image-attachment.js";
 import type { ToolHandler, ToolResult } from "../tool-registry.js";
 
 export function createBrowserTools(manager: PlaywrightManager): ToolHandler[] {
@@ -156,7 +157,7 @@ export function createBrowserTools(manager: PlaywrightManager): ToolHandler[] {
         },
       },
     },
-    async execute(params): Promise<ToolResult> {
+    async execute(params, context): Promise<ToolResult> {
       try {
         const buf = await manager.screenshot();
         const savePath = params?.save_path as string | undefined;
@@ -169,7 +170,7 @@ export function createBrowserTools(manager: PlaywrightManager): ToolHandler[] {
 
         return {
           success: true,
-          output: `Screenshot saved to: ${targetPath}\nYou can use vision_analyze with image_path="${targetPath}" to analyze this screenshot, or file_read the same path to look at it yourself when the main model can see images.`,
+          output: `Screenshot saved to: ${targetPath}\n${buildScreenshotGuidance(targetPath, context)}`,
         };
       } catch (e) {
         return { success: false, output: "", error: String(e) };

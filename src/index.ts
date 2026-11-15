@@ -11,7 +11,7 @@ import { AgentLoop } from "./agent/agent-loop.js";
 import { ToolRegistry } from "./tools/tool-registry.js";
 import { PermissionManager } from "./security/permission-manager.js";
 import { PlaywrightManager } from "./browser/playwright-manager.js";
-import { VisionService, createVisionTool } from "./tools/definitions/vision.js";
+import { VisionService, createVisionTool, isDedicatedVisionEndpoint } from "./tools/definitions/vision.js";
 import { formatImageInputLine } from "./agent/image-content.js";
 import { ImageService } from "./image/image-service.js";
 import { createImageGenerateTool } from "./tools/definitions/image-generate.js";
@@ -474,7 +474,11 @@ async function main(): Promise<void> {
   // Vision tool
   const visionProvider = config.visionLLM ? createProvider(config.visionLLM, sharedPassphrase) : provider;
   const visionModel = config.visionLLM?.model ?? config.mainLLM.model;
-  const visionService = new VisionService(visionProvider, visionModel);
+  const visionService = new VisionService(
+    visionProvider,
+    visionModel,
+    isDedicatedVisionEndpoint(config.mainLLM, config.visionLLM),
+  );
   toolRegistry.register(createVisionTool(visionService));
 
   // Image generation tool — imageGen.enabled かつ active profile があるときのみ登録

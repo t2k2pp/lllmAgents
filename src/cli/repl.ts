@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import chalk from "chalk";
 import { formatImageInputLine } from "../agent/image-content.js";
+import { isDedicatedVisionEndpoint } from "../tools/definitions/vision.js";
 import type { AgentLoop } from "../agent/agent-loop.js";
 import type { SecondLLMManager } from "../second-llm/second-llm-manager.js";
 import { bashTool } from "../tools/definitions/bash.js";
@@ -3479,7 +3480,7 @@ export class REPL {
       if (ep) {
         await this.ensurePassphraseFor(ep.apiKey, "Vision LLM", ep.providerType);
         const newProvider = createProvider(ep, this.passphrase);
-        this.visionService.setProvider(newProvider, ep.model);
+        this.visionService.setProvider(newProvider, ep.model, isDedicatedVisionEndpoint(this.config.mainLLM, ep));
         // registry に記録 + vision slot 更新
         try {
           const entry = recordRegistryEntry(ep);
@@ -3489,7 +3490,7 @@ export class REPL {
         }
       } else {
         // visionLLM クリア → 既定の main provider が画像を担当
-        this.visionService.setProvider(this.agent.getProvider(), this.config.mainLLM.model);
+        this.visionService.setProvider(this.agent.getProvider(), this.config.mainLLM.model, false);
         // vision slot を解除 (registry helper を呼ぶ — clearSlot)
         try {
           const { clearSlot } = await import("../config/model-registry.js");

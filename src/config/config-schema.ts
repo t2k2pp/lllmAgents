@@ -47,6 +47,7 @@ const llmEndpointSchema = z
     vision: z.enum(["auto", "on", "off"]),
     visionMaxLongSide: z.number().int().positive(),
     visionImageBudgetBytes: z.number().int().positive(),
+    effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
   })
   .partial();
 

@@ -6,8 +6,9 @@
  * ここは画像の検査 (形式・大きさ・base64 の正しさ)、 見出しに書く大きさ (幅×高さ) の読み取り、
  * 載せる前の縮小と付け直し (prepareImageForModel。 §3.1) を持つ。
  */
+import * as fs from "node:fs";
 import { Jimp } from "jimp";
-import type { ImageAttachment, ImageMimeType, ToolExecutionContext } from "./tool-registry.js";
+import type { ImageAttachment, ImageMimeType, ToolExecutionContext, ToolResult } from "./tool-registry.js";
 
 /** 1 枚の上限 (MCP の画像と同じ 20 MiB。 縮める前の元の画像に当てる) */
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -190,4 +191,54 @@ export async function prepareImageForModel(
     attachment: { mimeType: best.mime, data: best.buf.toString("base64"), label },
     note: `元 ${origDesc} → 送る ${sentDesc}${decodeNote}`,
   };
+}
+
+/**
+ * Load an image file and prepare it as an in-context attachment for file_read / vision_analyze.
+ */
+export async function readImageAttachmentForModel(
+  filePath: string,
+  mimeType: ImageMimeType,
+  size: number,
+  sourceTag: "file_read" | "vision_analyze",
+  context: ToolExecutionContext | undefined,
+  question?: string,
+): Promise<ToolResult> {
+  if (size > MAX_IMAGE_BYTES) {
+    return {
+      success: false,
+      output: "",
+      error: `画像が大きすぎます (${size} バイト > 上限 ${MAX_IMAGE_BYTES} バイト): ${filePath}。 縮小して書き出し直してください。`,
+      errorKind: "permanent",
+    };
+  }
+  const bytes = fs.readFileSync(filePath);
+  const dims = readImageSize(bytes);
+  const header =
+    `[${sourceTag}] 画像 ${filePath} (${mimeType}, ${bytes.length} バイト` +
+    (dims ? `, ${dims.width}×${dims.height} px)` : ", 大きさは読めず)");
+  const state = context?.imageInput;
+  if (state?.mode !== "on") {
+    return { success: true, output: `${header}\n${imageInputUnavailableNote(context)}` };
+  }
+  // Resize/re-encode within per-turn budget; return explicit reason instead of dropping silently.
+  const prepared = await prepareImageForModel(bytes, mimeType, filePath, state);
+  if (!prepared.ok) return { success: true, output: `${header}\n[画像] ${prepared.reason}` };
+  const questionNote = question ? `\n確認事項: ${question}` : "";
+  return {
+    success: true,
+    output: `${header}\n画像はこのツール結果の後に添付します (${prepared.note})。 自分の目で中身を確かめてください。${questionNote}`,
+    images: [{ ...prepared.attachment, label: `${filePath} (${prepared.note})` }],
+  };
+}
+
+/**
+ * Screenshot guidance shared by browser_screenshot and computer_screenshot.
+ * When mainLLM can see images in-context, steer directly to file_read.
+ */
+export function buildScreenshotGuidance(imagePath: string, context: ToolExecutionContext | undefined): string {
+  if (context?.imageInput?.mode === "on") {
+    return `Use file_read with file_path="${imagePath}" to look at this screenshot directly in your own conversation.`;
+  }
+  return `You can use vision_analyze with image_path="${imagePath}" to analyze this screenshot, or file_read the same path to look at it yourself when the main model can see images.`;
 }
