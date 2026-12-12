@@ -41,21 +41,22 @@
 - [x] `npm run lint` と M2 関連テストを通過させ、ToDo・引き継ぎ書を更新する
 - [x] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（`1a7c981`、CI Run `48984668356` 全通過）
 
-### M3: ヘッドレス CLI（提案B: `localllm ask` / `localllm exec`）の実装（現在地）
+### M3: ヘッドレス CLI（提案B: `localllm ask` / `localllm exec`）の実装（完了）
 - [x] `src/headless/cli.ts` を実装（引数パース、非TTY stdin 読込、text/json 整形、終了コード 0/1/2）
 - [x] `src/index.ts` に `ask` / `exec` 分岐（TUI 初期化前）と `HELP_TEXT` 更新を追加する
 - [x] CLI 引数パース・終了コード・JSON スキーマのユニットテストを追加する
 - [x] `tests/e2e/headless-mcp.e2e.test.ts` に実子プロセス + モック LLM サーバーによる `ask` / `exec` E2E テストを追加する
 - [x] `npm run lint`、ユニットテスト、対象 E2E テストを実行し、ToDo・引き継ぎ書を更新する
-- [ ] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（SHA・完了反映は M4 着手時に記録）
+- [x] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（`0d8e3de`、CI Run `48985650718` 全通過）
 
-### M4: Stdio MCP サーバー（提案A: `localllm mcp serve`）の実装
-- [ ] `src/mcp/mcp-server.ts` を実装（JSON-RPC 2.0 over NDJSON、`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`）
-- [ ] 公開ツール 3 種（`localllm_status`, `localllm_ask`, `localllm_delegate`）の JSON Schema・annotations・逐次実行接続を実装する
-- [ ] `src/mcp/serve-cli.ts` を実装し、`src/index.ts` に `mcp serve` 分岐を追加する
-- [ ] `tests/mcp/mcp-server.test.ts`（プロトコル単体テスト）を追加する
-- [ ] `tests/e2e/headless-mcp.e2e.test.ts` に既存 `MCPClient` から `localllm mcp serve` へ接続する結合 E2E テストを追加する
-- [ ] `npm run lint` / `npm run test:coverage` / `npm run test:e2e` / `npm run validate:package` を実行し、ToDo・引き継ぎ書を更新してコミット・push・CI 確認
+### M4: Stdio MCP サーバー（提案A: `localllm mcp serve`）の実装（現在地）
+- [x] `src/mcp/mcp-server.ts` を実装（JSON-RPC 2.0 over NDJSON、`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`）
+- [x] 公開ツール 3 種（`localllm_status`, `localllm_ask`, `localllm_delegate`）の JSON Schema・annotations・逐次実行接続を実装する
+- [x] `src/mcp/serve-cli.ts` を実装し、`src/index.ts` に `mcp serve` 分岐を追加する
+- [x] `tests/mcp/mcp-server.test.ts`（プロトコル単体テスト）を追加する
+- [x] `tests/e2e/headless-mcp.e2e.test.ts` に既存 `MCPClient` から `localllm mcp serve` へ接続する結合 E2E テストを追加する
+- [x] `npm run lint`、単体テスト、E2E テスト、`npm run validate:package` を通過させ、ToDo・引き継ぎ書を更新する
+- [ ] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（SHA・完了反映は M5 着手時に記録）
 
 ### M5: ドキュメント整備・Antigravity 活用ガイド・実機評価・完了クローズ
 - [ ] `README.md` / `docs/external_design.md` / `docs/internal_design.md` / `CHANGELOG.md` へ新コマンド・MCP サーバー仕様を反映する
