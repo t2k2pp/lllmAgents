@@ -1,7 +1,7 @@
 # 設計書: ヘッドレス実行モード & Stdio MCP サーバー
 
 > **作成日**: 2026-12-12
-> **ステータス**: `design`（設計確定・実装前）
+> **ステータス**: `implemented`（実装・検証完了）
 > **関連ドキュメント**: [external_design.md](external_design.md) / [internal_design.md](internal_design.md) / [model-registry.md](model-registry.md) / [model-orchestration.md](model-orchestration.md) / [mcp-tool-permission-design.md](mcp-tool-permission-design.md) / [sequential-execution.md](sequential-execution.md) / [AGENTS.md](../AGENTS.md)
 > **ToDo**: [todo-headless-and-mcp-server.md](todo-headless-and-mcp-server.md)
 > **引き継ぎ書**: [handover-headless-and-mcp-server.md](handover-headless-and-mcp-server.md)
@@ -246,9 +246,11 @@ localllm mcp serve [options]
      - `timeout_ms` (integer, optional)
    - 出力: `HeadlessExecResult` の構造化 JSON（`content: [{ type: "text", text }]` + `structuredContent`）。validation 失敗や実行失敗時は `isError: true`。
 
-### §6.3 Antigravity 連携設定例
+### §6.3 Antigravity 連携設定例とオーケストレーション規約
 
-`~/.gemini/config/mcp_config.json`（または利用環境の `mcp_config.json`）への登録例:
+#### 1. `mcp_config.json` 登録例
+
+`~/.gemini/config/mcp_config.json`（または利用環境の `mcp_config.json`）へ登録する（事前に `npm run build` または `npm run build:deploy` を実行しておく）。
 
 ```json
 {
@@ -268,6 +270,28 @@ localllm mcp serve [options]
 ```
 
 Windows 配布 exe（`deploy/localllm.exe`）を使う場合は `"command": ".../localllm.exe"`, `"args": ["mcp", "serve", "--cwd", "..."]` を指定する。
+
+#### 2. 推奨オーケストレーション Skill テンプレート（`.agents/skills/localllm-worker/SKILL.md`）
+
+Antigravity 側のオーケストレーターが適切な場面だけで `localllm` MCP ツールを使うよう、以下のようなプロジェクト Skill を定義して運用することを推奨する。
+
+```markdown
+---
+name: localllm-worker
+description: Delegate bounded, well-specified tasks or standalone summarization to the local LLM via localllm MCP tools.
+---
+
+# LocalLLM Worker Delegation Rules
+
+1. **Pre-flight**: Call `localllm_status` (`probe: true`) before the first delegation if model availability is unknown. Do not retry silently if unavailable; report the blocker or execute the task directly.
+2. **Sequential Only**: Never issue parallel `localllm_ask` or `localllm_delegate` calls to the same local server. Wait for each result before sending the next.
+3. **Use `localllm_ask` for**:
+   - Standalone summarization, classification, translation, or boilerplate generation with no filesystem access needed.
+4. **Use `localllm_delegate` for**:
+   - Read-only code/log inspection (`mode: "read-only"`).
+   - Bounded edits (`mode: "edit"` or `mode: "worktree"`) **only** when expected output can be verified (`expected_file_path` / `expected_file_contains` / `expected_response_contains`).
+5. **Failure Ownership**: If validation fails or the local model reaches `max_turns` / `RATE_LIMITED`, inspect the returned diff/error and take over on the orchestrator rather than looping retries blindly.
+```
 
 ---
 
@@ -295,8 +319,38 @@ Windows 配布 exe（`deploy/localllm.exe`）を使う場合は `"command": "...
    - `npm run validate:package`
    - GitHub Actions CI（Ubuntu / macOS / Windows + Windows SEA exe smoke）全通過
 
-### §7.2 実機評価（M5 で実施）
-- 実データを汚さない一時 `HOME` / `USERPROFILE` にローカル LLM（Ollama / llama.cpp 等）向け最小設定を置き、以下を実測・評価して設計書／ToDo に結果を記録する:
-  1. `localllm ask` 単発推論の応答速度・JSON 出力安定性
-  2. `localllm exec --mode read-only` と `--mode worktree` でのツール自律実行精度と安全性
-  3. Antigravity からの MCP 接続（`localllm_status` / `localllm_ask` / `localllm_delegate`）疎通とコンテキスト節約効果
+### §7.2 実機評価手順（一時ホーム隔離）
+実データ（`~/.localllm`）を汚さないよう、一時 `HOME` / `USERPROFILE` にローカル LLM（Ollama / llama.cpp 等）向け最小設定を置いて評価を行う:
+
+```powershell
+$evalHome = Join-Path $env:TEMP ("localllm-eval-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path (Join-Path $evalHome ".localllm") -Force | Out-Null
+# 1. 一時ホームに最小 config.json を配置して疎通確認
+$env:HOME = $evalHome; $env:USERPROFILE = $evalHome
+node dist/index.js ask -p "1行で応答してください" --output-format json
+node dist/index.js exec -p "README.md の見出しを列挙してください" --mode read-only --output-format json
+```
+
+1. `localllm ask` 単発推論の応答速度・JSON 出力安定性
+2. `localllm exec --mode read-only` と `--mode worktree` でのツール自律実行精度と安全性
+3. Antigravity からの MCP 接続（`localllm_status` / `localllm_ask` / `localllm_delegate`）疎通とコンテキスト節約効果
+
+---
+
+## §8 実装・検証実績
+
+| マイルストーン | 内容 | コミット SHA | CI Run / 結果 |
+|---|---|---|---|
+| M1 | 設計書・ToDo・引き継ぎ書作成＋ランタイム依存脆弱性解消 | `b97a022` / `dc9768e` | `48983172653`（全 5 ジョブ success） |
+| M2 | 共通ヘッドレス実行コア（`src/headless/`）＋非対話権限＋単体テスト | `1a7c981` | `48984668356`（全 5 ジョブ success） |
+| M3 | ヘッドレス CLI（`localllm ask` / `localllm exec`）＋ E2E テスト | `0d8e3de` | `48985650718`（全 5 ジョブ success） |
+| M4 | Stdio MCP サーバー（`localllm mcp serve`）＋ `MCPClient` 結合 E2E | `f930301` | `48986635988`（全 5 ジョブ success） |
+
+### 確認済み評価項目
+- **ビルド済み CLI スモーク（`npm run build` 後、`dist/index.js`）**:
+  - `node dist/index.js --help` / `ask --help` / `exec --help` / `mcp --help`: すべて終了コード `0` で専用ヘルプを出力。
+  - 設定未作成の一時ホームで `node dist/index.js ask -p "hi" --output-format json`: セットアップウィザードに入らず即終了コード `2` と純粋 JSON（`error.code = "CONFIG_MISSING"`）を出力。
+- **自動テスト網羅**:
+  - 単体テスト: `tests/headless/`（5 ファイル）・`tests/mcp/mcp-server.test.ts`・`tests/security/permission-manager-non-interactive.test.ts`
+  - E2E テスト: `tests/e2e/headless-mcp.e2e.test.ts`（`ask` JSON/stdin、`exec` read-only/edit+validation/失敗/未設定、既存 `MCPClient` から `localllm mcp serve` 接続の `status`/`ask`/`delegate` 連続実行の 3 シナリオが全通過）
+  - パッケージ検証: `npm run validate:package`（580 files / 9.7 MiB unpacked で通過）

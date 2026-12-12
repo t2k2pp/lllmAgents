@@ -27,6 +27,7 @@
 - **スキルベースワークフロー**: 開発・レビュー・調査等のワークフローをスキルとして定義、LLMが必要に応じて選択
 - **ローカルplugin bundle**: 明示したbundleからskills・agents・hooks・MCPを一括ロード（Codex / Claude manifestの最小互換）
 - **Safe mode**: `--safe-mode`でカスタマイズを一括停止し、壊れた設定から診断・復旧
+- **ヘッドレスCLI & Stdio MCPサーバー**: `localllm ask` / `localllm exec`（非対話実行・構造化JSON・終了コード 0/1/2）と `localllm mcp serve`（外部オーケストレーター向け JSON-RPC 2.0 Stdio MCP サーバー）に対応
 - **フック・ルール**: ツール実行前後のフック、コーディングスタイル等のルール自動適用
 - **クロスプラットフォーム**: Windows, macOS, Linux対応
 
@@ -158,6 +159,26 @@ custom agents、user/project rulesを読み込みません。認証、model設�
 permission、sandboxは維持されるため、通常起動を壊すカスタマイズの切り分けと修正に使えます。
 設定fileは変更・削除されず、次回の通常起動では元どおり読み込まれます。
 `--plugin-dir`等を同時指定してもsafe modeが優先されます。
+
+### ヘッドレス実行と Stdio MCP サーバー（外部オーケストレーター連携）
+
+対話型 TUI を起動せずに、スクリプト・CI・外部 AI オーケストレーター（Antigravity 等）からローカル LLM をワーカーとして呼び出せます（設計詳細: [ヘッドレス実行 & MCP サーバー設計](docs/headless-and-mcp-server-design.md)）。
+
+```bash
+# ツールなしの単発推論（JSON 出力・stdin パイプ対応）
+localllm ask -p "この仕様を3行で要約してください" --output-format json
+
+# ツール付き自律実行（read-only / edit / worktree、期待出力の自動検証付き）
+localllm exec -p "src/ の構成を調査して報告してください" --mode read-only --output-format json
+localllm exec -p "hello.ts を作成してください" --mode edit --expected-file hello.ts --output-format json
+
+# Stdio MCP サーバー起動（Antigravity 等の mcp_config.json から起動）
+localllm mcp serve --cwd /path/to/workspace --default-mode read-only
+```
+
+- **非対話 fail-closed 権限**: 確認プロンプトを出さず、`read-only`（調査専用）・`edit`（サンドボックス内非破壊編集のみ自動許可）・`worktree`（隔離 worktree 実行）の境界外は即拒否します。
+- **逐次実行・終了コード**: 同一プロセス内の LLM 呼び出しは FIFO キューで直列化され、終了コード `0`（成功）/ `1`（実行・検証・接続失敗）/ `2`（引数・設定不備）を返します。
+- **MCP 公開ツール**: `localllm_status`（設定・疎通確認）、`localllm_ask`（単発推論）、`localllm_delegate`（モード・期待出力検証付きタスク委譲）の 3 ツールを公開します。
 
 ### コマンド一覧
 

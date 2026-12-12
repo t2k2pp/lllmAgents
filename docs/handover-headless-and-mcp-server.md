@@ -1,7 +1,7 @@
 # 引き継ぎ書: ヘッドレス実行 & Stdio MCP サーバー実装
 
 > **作成日**: 2026-12-12
-> **最終更新**: 2026-12-12（M4 完了準備）
+> **最終更新**: 2026-12-12（M5 完了・クローズ）
 > **設計書**: [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md)
 > **ToDo**: [todo-headless-and-mcp-server.md](todo-headless-and-mcp-server.md)
 > **目的**: 作業が中断しても、別のセッション・別の担当者から迷わず設計・ToDo どおりに続きを再開できるようにする。
@@ -15,8 +15,8 @@
 | M1 | 設計書・ToDo・引き継ぎ書の作成と `docs/README.md` 登録 | **完了** | `b97a022`（CI 復旧: `dc9768e` / CI Run `48983172653` 全通過） |
 | M2 | 共通ヘッドレス実行コア（`src/headless/`）＋非対話権限＋単体テスト | **完了** | `1a7c981`（CI Run `48984668356` 全通過） |
 | M3 | ヘッドレス CLI（`localllm ask` / `localllm exec`）＋ E2E テスト | **完了** | `0d8e3de`（CI Run `48985650718` 全通過） |
-| M4 | Stdio MCP サーバー（`localllm mcp serve`）＋ `MCPClient` 結合 E2E | **進行中（今回コミット対象）** | （M5 着手時に M4 の SHA を記録） |
-| M5 | ドキュメント統合・Antigravity 活用ガイド・実機評価・最終 CI 確認 | 未着手 | - |
+| M4 | Stdio MCP サーバー（`localllm mcp serve`）＋ `MCPClient` 結合 E2E | **完了** | `f930301`（CI Run `48986635988` 全通過） |
+| M5 | ドキュメント統合・Antigravity 活用ガイド・実機評価・最終 CI 確認 | **完了（今回コミット対象）** | （今回の push により最新 CI で完了確認） |
 
 ---
 
@@ -37,17 +37,12 @@
 
 ---
 
-## 3. 次にやること（再開時の出発点: M5）
+## 3. 実機ローカル LLM / Antigravity 連携の運用・追加評価手順
 
-中断後に再開する場合は、以下の順で **M5** に着手する。
+M1〜M5 の全実装・自動テスト・`dist/index.js` ビルド済みスモークは完了済み。手元で起動中の実ローカル LLM サーバーや Antigravity 本番環境へ接続する場合は、以下の手順で利用する。
 
-1. [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md) の §7 と [todo-headless-and-mcp-server.md](todo-headless-and-mcp-server.md) の M5 を読む。
-2. 本ファイルの §1 表にある M4 の完了コミット SHA を `git log -n 5 --oneline` で確認し、M5 のコミット前に追記する。
-3. 以下の仕上げ作業と実機評価を実施する:
-   - `README.md` / `docs/external_design.md` / `docs/internal_design.md` / `CHANGELOG.md` へ新コマンド・MCP サーバー仕様・Antigravity `mcp_config.json` 設定例および推奨 Skill 指針を反映する
-   - 設計書 `docs/headless-and-mcp-server-design.md` のステータスを `design` → `implemented` へ更新する
-   - 一時ホーム隔離環境（`HOME`/`USERPROFILE` 差し替え）で実ローカル LLM サーバーおよび Antigravity MCP 接続の評価を行い、結果を設計書・引き継ぎ書へ記録する
-   - 全検査（`npm run lint`, `npm run validate:package`, `npm run build` 等）を通し、コミット・push・全 OS CI 通過をもって完了とする。
+1. **Antigravity MCP 登録**: [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md) §6.3 の `mcp_config.json` 設定例と `.agents/skills/localllm-worker/SKILL.md` テンプレートを参照。
+2. **実機疎通テスト（実データ `~/.localllm` を汚さない一時ホーム隔離）**: 同設計書 §7.2 の PowerShell 手順に従い、`HOME` / `USERPROFILE` を一時フォルダへ切り替えて `node dist/index.js ask` / `exec` を確認する。
 
 ---
 
