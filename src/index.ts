@@ -102,11 +102,14 @@ import { inferContextLength } from "./providers/utils/context-length.js";
 import { resolveStartupMode } from "./cli/startup-mode.js";
 import { parseResumeFlag, resolveResumeFlag } from "./cli/resume-flag.js";
 import { runUnityCommand } from "./unity/unity-integration.js";
+import { runHeadlessCli } from "./headless/cli.js";
 
 const HELP_TEXT = `LocalLLM Agent
 
 Usage:
   localllm [options]
+  localllm ask [-p <prompt>] [--model <ref>] [--output-format text|json]
+  localllm exec [-p <task>] [--mode read-only|edit|worktree] [--output-format text|json]
   localllm unity setup --project <path> [--revision <SHA>] [--command <executable>]
   localllm unity doctor --project <path> [--command <executable>]
 
@@ -138,6 +141,14 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args[0] === "unity" && !args.includes("--help") && !args.includes("-h")) {
     runUnityCommand(args.slice(1));
+    return;
+  }
+  if (args[0] === "ask" || args[0] === "exec") {
+    try {
+      process.exitCode = await runHeadlessCli(args[0], args.slice(1));
+    } finally {
+      await shutdownHttpClient();
+    }
     return;
   }
   if (args.includes("--help") || args.includes("-h")) {
