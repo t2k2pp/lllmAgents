@@ -29,7 +29,7 @@
 - [x] `core.hooksPath=.githooks` の有効化と `npm run lint` のエラー 0 を確認する
 - [x] コミット・push・CI 通過を確認する（`b97a022`、CI 復旧 `dc9768e`、CI Run `48983172653` 全通過）
 
-### M2: 共通ヘッドレス実行コア（`src/headless/`）と非対話権限の実装（現在地）
+### M2: 共通ヘッドレス実行コア（`src/headless/`）と非対話権限の実装（完了）
 - [x] `src/headless/types.ts` を実装（リクエスト・レスポンス・エラー・Validation 型定義）
 - [x] `src/headless/serial-queue.ts` を実装（FIFO 逐次キュー、Abort 対応）
 - [x] `src/headless/stdio-guard.ts` を実装（生 stdout 保持、`console.*` の stderr リダイレクト＋復元）
@@ -39,14 +39,15 @@
 - [x] `src/headless/runner.ts` を実装（`runHeadlessStatus`, `runHeadlessAsk`, `runHeadlessExec`、`read-only`/`edit`/`worktree` モード、レート制限即停止）
 - [x] M2 ユニットテスト一式（`tests/headless/` および非対話権限テスト）を追加する
 - [x] `npm run lint` と M2 関連テストを通過させ、ToDo・引き継ぎ書を更新する
-- [ ] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（SHA・完了反映は M3 着手時に記録）
+- [x] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（`1a7c981`、CI Run `48984668356` 全通過）
 
-### M3: ヘッドレス CLI（提案B: `localllm ask` / `localllm exec`）の実装
-- [ ] `src/headless/cli.ts` を実装（引数パース、非TTY stdin 読込、text/json 整形、終了コード 0/1/2）
-- [ ] `src/index.ts` に `ask` / `exec` 分岐（TUI 初期化前）と `HELP_TEXT` 更新を追加する
-- [ ] CLI 引数パース・終了コード・JSON スキーマのユニットテストを追加する
-- [ ] `tests/e2e/headless-mcp.e2e.test.ts` に実子プロセス + モック LLM サーバーによる `ask` / `exec` E2E テストを追加する
-- [ ] `npm run lint` / `npm run test:coverage` / `npm run test:e2e` を実行し、ToDo・引き継ぎ書を更新してコミット・push・CI 確認
+### M3: ヘッドレス CLI（提案B: `localllm ask` / `localllm exec`）の実装（現在地）
+- [x] `src/headless/cli.ts` を実装（引数パース、非TTY stdin 読込、text/json 整形、終了コード 0/1/2）
+- [x] `src/index.ts` に `ask` / `exec` 分岐（TUI 初期化前）と `HELP_TEXT` 更新を追加する
+- [x] CLI 引数パース・終了コード・JSON スキーマのユニットテストを追加する
+- [x] `tests/e2e/headless-mcp.e2e.test.ts` に実子プロセス + モック LLM サーバーによる `ask` / `exec` E2E テストを追加する
+- [x] `npm run lint`、ユニットテスト、対象 E2E テストを実行し、ToDo・引き継ぎ書を更新する
+- [ ] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（SHA・完了反映は M4 着手時に記録）
 
 ### M4: Stdio MCP サーバー（提案A: `localllm mcp serve`）の実装
 - [ ] `src/mcp/mcp-server.ts` を実装（JSON-RPC 2.0 over NDJSON、`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`）
