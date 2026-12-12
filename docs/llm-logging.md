@@ -35,9 +35,16 @@
 | `response` | text + thinking + toolCalls + finishReason + tokensIn + tokensOut + tokensCached (サーバ報告時のみ) | ✅ |
 | `tool_result` | toolCallId + toolName + input + output + success + durationMs | ✅ |
 | `prefix_break` | 送信済みの部分が変わった記録 (messageOffset / previousTotal / toolsChanged / reasons / unexpected)。docs/prompt-prefix-stability.md §7.3 | ✅ |
-| `log_limit` | 単一ファイル上限へ到達して追記を停止した事実 | 上限到達時 |
+| `log_limit` | 単一ファイル上限へ到達し、続きのファイルへ切り替えた事実 (`continuedIn` = 続きのファイル名) | 上限到達時 |
+| `run_result` | ヘッドレス実行 (ask/exec, MCP) 1 回の結末 (command / ok / mode / turns / changedFiles / errorCode / answer) | ヘッドレス実行時 |
 
-すべての値は書込み前に機密キーと既知token形式をマスクする。極端に長い文字列は切り詰め、単一ファイルは既定32 MiBで停止する。
+すべての値は書込み前に機密キーと既知token形式をマスクする。極端に長い文字列は切り詰める。単一ファイルは既定32 MiBで区切り、続きは `<sid>_<agent>.2.jsonl`、 `.3.jsonl` … へ書く (以前は上限で追記を止めていたため、長いセッションの後半が丸ごと残らなかった。2026-12-13 変更)。古いファイルは `logging.retention` で消える。
+
+各行には書き込み時に文脈タグ `roomId` / `surface` / `cwd` を入れる。 `surface` は `cli` / `discord` / `slack` のほか、ヘッドレス実行では `headless` (CLI の `localllm ask/exec`) / `mcp` (`localllm mcp serve` 経由)。ヘッドレス実行は Room を持たないため `cwd` (exec は作業フォルダ、 ask はプロセスの作業フォルダ) でどのプロジェクトの記録かを残す。
+
+### ヘッドレス実行のログ
+
+`localllm ask` / `localllm exec` / `localllm mcp serve` (`localllm_ask` / `localllm_delegate`) も対話と同じ場所に記録する。呼び出し 1 回を 1 セッションとし、ファイルは `~/.localllm/logs/sessions/<sid>-<乱数4桁>_headless.jsonl`。並びは `request` → `response` (→ `tool_result` …) → `run_result`。入力の誤りで実行しなかったときも、依頼 (`request`) と `run_result` (ok=false) は残す。記録の失敗は実行を止めない。
 
 ### スキーマ (TypeScript)
 

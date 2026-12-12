@@ -13,6 +13,8 @@
 
 ### 追加
 
+- ヘッドレス実行（`localllm ask` / `localllm exec` / `localllm mcp serve`）も LLM I/O ログ `~/.localllm/logs/sessions/<sid>_headless.jsonl` に記録するようにした（今までは何も残らなかった）。各行に `surface`（`headless` / `mcp`）と作業フォルダ `cwd`、実行ごとの結末 `run_result` を残す
+- LLM I/O ログが単一ファイル上限（32 MiB）に達したとき、追記を止めずに続きのファイル `<sid>_<agent>.2.jsonl` … へ書くようにした（今までは上限以降が黙って捨てられ、長いセッションの後半が残らなかった）
 - **ヘッドレス実行 CLI (`localllm ask` / `localllm exec`) と Stdio MCP サーバー (`localllm mcp serve`)**: 対話 TUI を起動せずに外部オーケストレーター（Antigravity 等）やスクリプト・CI からローカル LLM をワーカー利用できる非対話実行基盤を追加（[docs/headless-and-mcp-server-design.md](docs/headless-and-mcp-server-design.md)）。
   - `localllm ask`: ツールなしの単発推論（`-p` / stdin 入力、`--output-format text|json`、`--no-thinking`）。
   - `localllm exec`: モード限定（`read-only` / `edit` / `worktree`）の自律実行と期待出力の自動検証（`--expected-file` 等）。`PermissionManager` の `nonInteractive` モードにより未許可操作は stdin 待ちせず即 fail-closed 拒否。

@@ -32,6 +32,7 @@ Antigravity 上のオーケストレーター（Claude / Gemini 等の外部 AI 
 3. **stdout / stderr の厳格分離**
    - `localllm ask` / `localllm exec` / `localllm mcp serve` は `src/index.ts` で `installOutputRouter()` および `screen.start()` より前に分岐し、TUI・バナー・スピナーを起動しない。
    - `localllm mcp serve` および `--output-format json` 実行中は、`console.log` / `console.info` / `console.warn` / `console.debug` を stderr へリダイレクトし、生の stdout（`process.stdout` への直接書き込み）は構造化 JSON または JSON-RPC 2.0 NDJSON フレーム専用とする。
+   - stdout を汚さないことと、記録を残さないことは別。ask / exec（MCP の `localllm_ask` / `localllm_delegate` を含む）は対話と同じ LLM I/O ログ `~/.localllm/logs/sessions/<sid>_headless.jsonl` に request / response / tool_result / run_result を書く（`surface` = `headless` または `mcp`、 `cwd` つき。docs/llm-logging.md「ヘッドレス実行のログ」）。記録が残らない実行経路は作らない。
 4. **ランタイム依存追加なし**
    - MCP サーバーは既存 `src/mcp/mcp-client.ts` / `src/mcp/types.ts` と対になる自前の JSON-RPC 2.0 over NDJSON stdio 実装とし、新規 npm 依存を追加しない（`npm audit`・Windows SEA exe 配布との完全互換を維持する）。
 5. **既存機能・実データへの無影響**

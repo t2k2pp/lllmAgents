@@ -27,6 +27,8 @@ import type { TaskHandoffLogRecord } from "./task-handoff-tracker.js";
 export interface LogContext {
   roomId?: string;
   surface?: string;
+  /** 作業フォルダ。 ヘッドレス実行 (ask/exec, MCP) では Room を持たないため、 どのプロジェクトの記録かをこれで残す。 */
+  cwd?: string;
 }
 
 export interface LLMRequestLog extends LogContext {
@@ -178,6 +180,28 @@ export interface LLMTaskHandoffLog extends LogContext, TaskHandoffLogRecord {
   type: "task_handoff";
 }
 
+/**
+ * ヘッドレス実行 (localllm ask/exec, MCP の localllm_ask/localllm_delegate) 1 回の結末。
+ * 失敗やタイムアウトでも残し、 呼ばれたのに記録が無い経路を作らない。
+ */
+export interface LLMRunResultLog extends LogContext {
+  ts: string;
+  turn: number;
+  agentId: string;
+  type: "run_result";
+  command: string;
+  ok: boolean;
+  mode?: string;
+  model?: string | null;
+  provider?: string | null;
+  durationMs: number;
+  turns?: number;
+  changedFiles?: string[];
+  errorCode?: string;
+  errorMessage?: string;
+  answer?: string;
+}
+
 /** logRequest() の返り値。 前方一致が保たれたかを呼び出し側が判定するのに使う。 */
 export interface RequestPrefixInfo {
   messageOffset: number;
@@ -197,11 +221,12 @@ export type LLMLogEntry =
   | LLMReductionEventLog
   | LLMReductionSkippedLog
   | LLMPrewarmSkippedLog
-  | LLMTaskHandoffLog;
+  | LLMTaskHandoffLog
+  | LLMRunResultLog;
 
 export interface LLMLoggerOptions {
   logsDir?: string;
-  /** 単一 JSONL の最大容量。既定 32 MiB。 */
+  /** 単一 JSONL の最大容量。既定 32 MiB。 超えたら続きのファイル (`<sid>_<agent>.2.jsonl` …) へ切り替える。 */
   maxFileBytes?: number;
 }
 
@@ -264,7 +289,9 @@ export function sanitizeLogValue(value: unknown, key = "", seen = new WeakSet<ob
 }
 
 export class LLMLogger {
-  private readonly filePath: string;
+  private filePath: string;
+  private readonly baseFilePath: string;
+  private part = 1;
   private turn: number = 0;
   private requestStartMs: number = 0;
   /** 前回 request の各メッセージの JSON。 最初に食い違った位置を求めるために保持する。 */
@@ -272,7 +299,6 @@ export class LLMLogger {
   private previousToolsJson?: string;
   private readonly maxFileBytes: number;
   private bytesWritten = 0;
-  private limitReached = false;
   /** 書き込み時に roomId/surface を引くプロバイダ (AgentLoop が設定)。 5.5。 */
   private contextProvider?: () => LogContext;
 
@@ -290,12 +316,19 @@ export class LLMLogger {
     }
     const sid = sessionId ?? new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const safeName = agentId.replace(/[^a-zA-Z0-9_-]/g, "_");
-    this.filePath = path.join(logsDir, `${sid}_${safeName}.jsonl`);
-    try {
-      this.bytesWritten = fs.statSync(this.filePath).size;
-    } catch {
-      this.bytesWritten = 0;
+    this.baseFilePath = path.join(logsDir, `${sid}_${safeName}.jsonl`);
+    this.filePath = this.baseFilePath;
+    // 既に続きのファイルがある (同じ sid で作り直した) 場合は最後の続きから書く
+    while (fs.existsSync(this.partPath(this.part + 1))) {
+      this.part++;
+      this.filePath = this.partPath(this.part);
     }
+    this.bytesWritten = fileSize(this.filePath);
+  }
+
+  /** n 番目 (2 以上) の続きファイルのパス。 */
+  private partPath(n: number): string {
+    return this.baseFilePath.replace(/\.jsonl$/, `.${n}.jsonl`);
   }
 
   /** roomId/surface を書き込み時に引くためのプロバイダを設定する (5.5)。 */
@@ -498,6 +531,17 @@ export class LLMLogger {
     });
   }
 
+  /** ヘッドレス実行 1 回の結末を記録する。 */
+  logRunResult(record: Omit<LLMRunResultLog, "ts" | "turn" | "agentId" | "type">): void {
+    this.write({
+      ts: new Date().toISOString(),
+      turn: this.turn,
+      agentId: this.agentId,
+      type: "run_result",
+      ...record,
+    });
+  }
+
   getFilePath(): string {
     return this.filePath;
   }
@@ -507,32 +551,44 @@ export class LLMLogger {
   }
 
   private write(entry: LLMLogEntry): void {
-    if (this.limitReached) return;
     try {
       // roomId/surface を書き込み時に注入 (undefined は JSON.stringify が省く＝旧挙動と互換)。
       const ctx = this.contextProvider?.() ?? {};
-      const enriched = sanitizeLogValue({ ...entry, roomId: ctx.roomId, surface: ctx.surface });
+      const enriched = sanitizeLogValue({ ...entry, roomId: ctx.roomId, surface: ctx.surface, cwd: ctx.cwd });
       const line = `${JSON.stringify(enriched)}\n`;
       const lineBytes = Buffer.byteLength(line, "utf-8");
-      if (this.maxFileBytes > 0 && this.bytesWritten + lineBytes > this.maxFileBytes) {
+      // 空のファイルには上限を超える 1 行でも書く (書けない行が続きのファイルを無限に作らないように)
+      if (this.maxFileBytes > 0 && this.bytesWritten > 0 && this.bytesWritten + lineBytes > this.maxFileBytes) {
+        // 黙って捨てず、 続きのファイルへ切り替える。 元のファイルには行き先を残す
+        const nextPath = this.partPath(this.part + 1);
         const marker = `${JSON.stringify({
           ts: new Date().toISOString(),
           turn: this.turn,
           agentId: this.agentId,
           type: "log_limit",
           maxFileBytes: this.maxFileBytes,
+          continuedIn: path.basename(nextPath),
         })}\n`;
         if (this.bytesWritten + Buffer.byteLength(marker, "utf-8") <= this.maxFileBytes) {
           fs.appendFileSync(this.filePath, marker, "utf-8");
         }
-        this.limitReached = true;
-        return;
+        this.part++;
+        this.filePath = nextPath;
+        this.bytesWritten = fileSize(nextPath);
       }
       fs.appendFileSync(this.filePath, line, "utf-8");
       this.bytesWritten += lineBytes;
     } catch {
       // ログ書き込み失敗はサイレントに無視（本体処理に影響させない）
     }
+  }
+}
+
+function fileSize(p: string): number {
+  try {
+    return fs.statSync(p).size;
+  } catch {
+    return 0;
   }
 }
 

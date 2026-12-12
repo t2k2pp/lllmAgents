@@ -6,6 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { extendAncestors, ROOT_ANCESTORS } from "../agent/delegation-context.js";
+import { createSessionId, LLMLogger } from "../agent/llm-logger.js";
 import { createSharedWorkspace, workspacePromptBlock, type WorkspaceContext } from "../agent/workspace-context.js";
 import type { LLMEndpoint } from "../config/types.js";
 import { WorktreeManager } from "../git/worktree-manager.js";
@@ -58,8 +59,19 @@ export interface WorktreeManagerLike {
   diff(agentId: string): { text: string; changedFiles: string[] };
 }
 
+/** ヘッドレス実行のセッションログ。 LLMLogger のうち使う部分だけ (テストで差し替えられるように)。 */
+export type HeadlessLogger = Pick<
+  LLMLogger,
+  "setContext" | "nextTurn" | "logRequest" | "logResponse" | "logToolResult" | "logRunResult"
+>;
+
 export interface HeadlessRunnerDeps {
   queue?: SerialExecutionQueue;
+  /**
+   * セッションログの作り方。 省略時は通常の対話と同じ `~/.localllm/logs/sessions/<sid>_headless.jsonl` に書く。
+   * ヘッドレス (ask/exec, MCP) だけ記録が残らない経路を作らないため、 既定で必ず記録する。
+   */
+  createLogger?: () => HeadlessLogger;
   runtimeDeps?: Partial<HeadlessRuntimeDeps>;
   createWorktreeManager?: (mainRoot: string) => WorktreeManagerLike;
 }
@@ -71,6 +83,48 @@ function buildSamplingParams(endpoint: LLMEndpoint) {
     ...(endpoint.top_k !== undefined ? { top_k: endpoint.top_k } : {}),
     ...(endpoint.repetition_penalty !== undefined ? { repetition_penalty: endpoint.repetition_penalty } : {}),
   };
+}
+
+const DEFAULT_SURFACE = "headless";
+
+/** 1 回の実行ごとに別セッションとして記録する (同じ秒に続けて呼ばれても混ざらないよう短い乱数を付ける)。 */
+function createHeadlessLogger(deps: HeadlessRunnerDeps): HeadlessLogger | null {
+  try {
+    if (deps.createLogger) return deps.createLogger();
+    const sid = `${createSessionId()}-${Math.random().toString(36).slice(2, 6)}`;
+    return new LLMLogger("headless", sid);
+  } catch {
+    return null; // 記録の失敗で本体の実行を止めない
+  }
+}
+
+function usageLogFields(usage?: TokenUsage) {
+  return {
+    ...(usage ? { tokensIn: usage.promptTokens, tokensOut: usage.completionTokens } : {}),
+    ...(usage?.cachedTokens !== undefined ? { tokensCached: usage.cachedTokens } : {}),
+  };
+}
+
+/** 結果を run_result として残し、 そのまま返す。 */
+function recordResult<T extends HeadlessAskResult | HeadlessExecResult>(logger: HeadlessLogger | null, result: T): T {
+  if (!logger) return result;
+  try {
+    logger.logRunResult({
+      command: result.command,
+      ok: result.ok,
+      ...(result.command === "exec"
+        ? { mode: result.mode, turns: result.turns, changedFiles: result.changedFiles }
+        : {}),
+      model: result.model,
+      provider: result.provider,
+      durationMs: result.durationMs,
+      ...(result.error ? { errorCode: result.error.code, errorMessage: result.error.message } : {}),
+      ...(result.answer ? { answer: result.answer } : {}),
+    });
+  } catch {
+    // 記録の失敗は無視
+  }
+  return result;
 }
 
 function accumulateUsage(acc: HeadlessUsage | null, next?: TokenUsage): HeadlessUsage | null {
@@ -251,9 +305,12 @@ export async function runHeadlessAsk(
   deps: HeadlessRunnerDeps = {},
 ): Promise<HeadlessAskResult> {
   const startedAt = Date.now();
+  const logger = createHeadlessLogger(deps);
+  logger?.setContext(() => ({ surface: options.surface ?? DEFAULT_SURFACE, cwd: process.cwd() }));
+  const record = (r: HeadlessAskResult): HeadlessAskResult => recordResult(logger, r);
   const prompt = (options.prompt ?? "").trim();
   if (!prompt) {
-    return {
+    return record({
       schemaVersion: 1,
       command: "ask",
       ok: false,
@@ -267,12 +324,12 @@ export async function runHeadlessAsk(
         message: "prompt が空です。",
         recovery: "-p / --prompt または標準入力からプロンプトを指定してください。",
       },
-    };
+    });
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_ASK_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return {
+    return record({
       schemaVersion: 1,
       command: "ask",
       ok: false,
@@ -285,7 +342,7 @@ export async function runHeadlessAsk(
         code: "INVALID_ARGUMENT",
         message: `timeoutMs は正の数である必要があります: ${String(options.timeoutMs)}`,
       },
-    };
+    });
   }
 
   const queue = deps.queue ?? globalHeadlessQueue;
@@ -293,7 +350,7 @@ export async function runHeadlessAsk(
     return await queue.enqueue(async () => {
       const resolved = resolveHeadlessModel(options.model, deps.runtimeDeps);
       if (!resolved.ok) {
-        return {
+        return record({
           schemaVersion: 1,
           command: "ask",
           ok: false,
@@ -303,7 +360,7 @@ export async function runHeadlessAsk(
           usage: null,
           durationMs: Date.now() - startedAt,
           error: resolved.error,
-        };
+        });
       }
 
       const abort = createCombinedAbort(timeoutMs, options.signal);
@@ -314,6 +371,8 @@ export async function runHeadlessAsk(
         }
         messages.push({ role: "user", content: prompt });
 
+        logger?.nextTurn();
+        logger?.logRequest(messages, resolved.model);
         const response = await collectResponse(
           resolved.provider.chat({
             model: resolved.model,
@@ -325,8 +384,14 @@ export async function runHeadlessAsk(
             ...buildSamplingParams(resolved.endpoint),
           }),
         );
+        logger?.logResponse({
+          model: resolved.model,
+          text: response.content || undefined,
+          ...usageLogFields(response.usage),
+          finishReason: response.finishReason,
+        });
 
-        return {
+        return record({
           schemaVersion: 1,
           command: "ask",
           ok: true,
@@ -336,9 +401,9 @@ export async function runHeadlessAsk(
           usage: accumulateUsage(null, response.usage),
           durationMs: Date.now() - startedAt,
           error: null,
-        };
+        });
       } catch (err) {
-        return {
+        return record({
           schemaVersion: 1,
           command: "ask",
           ok: false,
@@ -348,13 +413,13 @@ export async function runHeadlessAsk(
           usage: null,
           durationMs: Date.now() - startedAt,
           error: classifyExecutionError(err, abort.isTimedOut(), Boolean(options.signal?.aborted)),
-        };
+        });
       } finally {
         abort.cleanup();
       }
     }, options.signal);
   } catch (err) {
-    return {
+    return record({
       schemaVersion: 1,
       command: "ask",
       ok: false,
@@ -364,7 +429,7 @@ export async function runHeadlessAsk(
       usage: null,
       durationMs: Date.now() - startedAt,
       error: classifyExecutionError(err, false, Boolean(options.signal?.aborted)),
-    };
+    });
   }
 }
 
@@ -375,26 +440,38 @@ export async function runHeadlessExec(
 ): Promise<HeadlessExecResult> {
   const startedAt = Date.now();
   const modeInput = options.mode ?? "read-only";
+  const logger = createHeadlessLogger(deps);
+  const requestedCwd = path.resolve(options.cwd ?? process.cwd());
+  logger?.setContext(() => ({ surface: options.surface ?? DEFAULT_SURFACE, cwd: requestedCwd }));
+  const record = (r: HeadlessExecResult): HeadlessExecResult => recordResult(logger, r);
 
-  const makeInvalid = (message: string, recovery?: string): HeadlessExecResult => ({
-    schemaVersion: 1,
-    command: "exec",
-    ok: false,
-    mode: isValidMode(modeInput) ? modeInput : "read-only",
-    model: null,
-    provider: null,
-    answer: "",
-    turns: 0,
-    toolCalls: [],
-    changedFiles: [],
-    worktree: null,
-    validation: { checked: false, passed: true, reasons: [] },
-    usage: null,
-    durationMs: Date.now() - startedAt,
-    error: { code: "INVALID_ARGUMENT", message, ...(recovery ? { recovery } : {}) },
-  });
+  const makeInvalid = (message: string, recovery?: string): HeadlessExecResult =>
+    record({
+      schemaVersion: 1,
+      command: "exec",
+      ok: false,
+      mode: isValidMode(modeInput) ? modeInput : "read-only",
+      model: null,
+      provider: null,
+      answer: "",
+      turns: 0,
+      toolCalls: [],
+      changedFiles: [],
+      worktree: null,
+      validation: { checked: false, passed: true, reasons: [] },
+      usage: null,
+      durationMs: Date.now() - startedAt,
+      error: { code: "INVALID_ARGUMENT", message, ...(recovery ? { recovery } : {}) },
+    });
+  // 入力の誤りでも依頼の中身は残す (何を頼まれて断ったのかを後から追えるように)
+  const logTaskOnly = (): void => {
+    if (!logger || !options.task?.trim()) return;
+    logger.nextTurn();
+    logger.logRequest([{ role: "user", content: options.task.trim() }], options.model ?? "");
+  };
 
   if (!isValidMode(modeInput)) {
+    logTaskOnly();
     return makeInvalid(
       `不正な mode です: ${String(modeInput)}`,
       "read-only | edit | worktree のいずれかを指定してください。",
@@ -409,6 +486,7 @@ export async function runHeadlessExec(
   }
 
   if (mode === "read-only" && allowBash) {
+    logTaskOnly();
     return makeInvalid(
       "read-only モードでは bash ツールを許可できません。",
       "シェル実行が必要な場合は --mode edit --allow-bash または --mode worktree --allow-bash を指定してください。",
@@ -417,17 +495,20 @@ export async function runHeadlessExec(
 
   const rawMaxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
   if (!Number.isFinite(rawMaxTurns) || rawMaxTurns < 1) {
+    logTaskOnly();
     return makeInvalid(`maxTurns は 1 以上の数値である必要があります: ${String(options.maxTurns)}`);
   }
   const maxTurns = Math.min(MAX_ALLOWED_TURNS, Math.floor(rawMaxTurns));
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    logTaskOnly();
     return makeInvalid(`timeoutMs は正の数である必要があります: ${String(options.timeoutMs)}`);
   }
 
-  const effectiveCwd = path.resolve(options.cwd ?? process.cwd());
+  const effectiveCwd = requestedCwd;
   if (!fs.existsSync(effectiveCwd) || !fs.statSync(effectiveCwd).isDirectory()) {
+    logTaskOnly();
     return makeInvalid(`作業ディレクトリが存在しないかディレクトリではありません: ${effectiveCwd}`);
   }
 
@@ -436,7 +517,8 @@ export async function runHeadlessExec(
     return await queue.enqueue(async () => {
       const resolved = resolveHeadlessModel(options.model, deps.runtimeDeps);
       if (!resolved.ok) {
-        return {
+        logTaskOnly();
+        return record({
           schemaVersion: 1,
           command: "exec",
           ok: false,
@@ -452,7 +534,7 @@ export async function runHeadlessExec(
           usage: null,
           durationMs: Date.now() - startedAt,
           error: resolved.error,
-        };
+        });
       }
 
       const agentId = `headless-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -468,7 +550,8 @@ export async function runHeadlessExec(
           workspace = worktreeManager.create(agentId);
           worktreeCreated = true;
         } catch (err) {
-          return {
+          logTaskOnly();
+          return record({
             schemaVersion: 1,
             command: "exec",
             ok: false,
@@ -489,7 +572,7 @@ export async function runHeadlessExec(
               recovery:
                 "Git リポジトリ状態（clean かどうか・HEAD の有無）を確認してください。shared モードへの自動切替は行いません。",
             },
-          };
+          });
         }
       } else {
         workspace = createSharedWorkspace(effectiveCwd);
@@ -528,6 +611,8 @@ export async function runHeadlessExec(
 
         for (let turn = 0; turn < maxTurns; turn++) {
           turns = turn + 1;
+          logger?.nextTurn();
+          logger?.logRequest(messages, resolved.model, turn === 0 ? toolDefs : undefined);
           const response = await collectResponse(
             resolved.provider.chatWithTools({
               model: resolved.model,
@@ -539,6 +624,13 @@ export async function runHeadlessExec(
             }),
           );
           usage = accumulateUsage(usage, response.usage);
+          logger?.logResponse({
+            model: resolved.model,
+            text: response.content || undefined,
+            toolCalls: response.toolCalls.length > 0 ? response.toolCalls : undefined,
+            ...usageLogFields(response.usage),
+            finishReason: response.finishReason,
+          });
 
           if (response.toolCalls.length === 0) {
             answer = response.content;
@@ -561,7 +653,17 @@ export async function runHeadlessExec(
                 arguments: normalized.argumentsJson,
               },
             };
+            const toolStartedAt = Date.now();
             const result = await executor.execute(tc, "cli");
+            logger?.logToolResult({
+              toolCallId: tc.id,
+              toolName: tc.function.name,
+              rawArguments: tc.function.arguments ?? "{}",
+              output: result.output ?? "",
+              success: result.success,
+              ...(result.error ? { error: result.error } : {}),
+              durationMs: Date.now() - toolStartedAt,
+            });
             toolCalls.push({
               name: tc.function.name,
               success: result.success,
@@ -661,7 +763,7 @@ export async function runHeadlessExec(
         };
       }
 
-      return {
+      return record({
         schemaVersion: 1,
         command: "exec",
         ok: finalError === null,
@@ -677,10 +779,10 @@ export async function runHeadlessExec(
         usage,
         durationMs: Date.now() - startedAt,
         error: finalError,
-      };
+      });
     }, options.signal);
   } catch (err) {
-    return {
+    return record({
       schemaVersion: 1,
       command: "exec",
       ok: false,
@@ -696,6 +798,6 @@ export async function runHeadlessExec(
       usage: null,
       durationMs: Date.now() - startedAt,
       error: classifyExecutionError(err, false, Boolean(options.signal?.aborted)),
-    };
+    });
   }
 }

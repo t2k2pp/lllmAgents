@@ -329,6 +329,7 @@ export class LocalllmMcpServer {
             ...(typeof args.max_tokens === "number" ? { maxTokens: args.max_tokens } : {}),
             ...(typeof args.disable_thinking === "boolean" ? { disableThinking: args.disable_thinking } : {}),
             ...(typeof args.timeout_ms === "number" ? { timeoutMs: args.timeout_ms } : {}),
+            surface: "mcp",
           },
           this.runnerDeps,
         );
@@ -382,6 +383,7 @@ export class LocalllmMcpServer {
             ...(typeof args.system === "string" ? { system: args.system } : {}),
             ...(hasExpected ? { expected } : {}),
             ...(typeof args.timeout_ms === "number" ? { timeoutMs: args.timeout_ms } : {}),
+            surface: "mcp",
           },
           this.runnerDeps,
         );

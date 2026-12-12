@@ -514,7 +514,7 @@ CLIコマンド `/knowledge vault <path>` でも設定可能。設定すると�
 | `notifications.minDurationSec` | number | 0 | この秒数未満で完了したタスクは webhook 完了通知を送らない（docs/task-report-notification-design.md） |
 | `goalSeek.autoPropose` | boolean | true | 複雑なタスクで Goal Seek 昇格を自動提案する（docs/goal-promotion-design.md） |
 | `logging.retention.logMaxAgeDays` | number | 30 | 起動時にこの日数より古い ops / LLM I/O ログを削除する。`0` で無制限（docs/archive/production-readiness.md PR-15） |
-| `logging.retention.logMaxTotalMb` | number | 256 | 起動時に ops / LLM I/O ログの合計をこの容量以下にする。古いログから削除し、`0` で無制限。単一LLMログは別途32 MiBで停止する。 |
+| `logging.retention.logMaxTotalMb` | number | 256 | 起動時に ops / LLM I/O ログの合計をこの容量以下にする。古いログから削除し、`0` で無制限。単一LLMログは別途32 MiBごとに続きのファイル (`.2.jsonl` …) へ区切る。 |
 | `logging.retention.sessionMaxCount` | number | 100 | セッション履歴を新しい順にこの件数まで保持し、超過分を起動時に削除する。`0` で無制限 |
 | `updateCheck.enabled` | boolean | true | 起動時に GitHub の最新リリースを確認する (TTY のみ)。通信不能は起動を妨げないが、新版releaseのtag/配布物不整合は表示する。明示診断は`--check-update [--json]`。`false`でbackground確認をオフ |
 | `pluginDirs` | string[] | `[]` | 明示的に信頼して読み込むローカルplugin bundle directory。相対pathは起動時CWD基準。`--plugin-dir <path>`でも追加可能。自動探索しない（docs/plugin-bundle-design.md） |
