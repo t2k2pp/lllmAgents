@@ -236,6 +236,8 @@ export class PermissionManager {
   private _containmentAutoAllowCount = 0;
   // CoT（推論ログ）で「ツール不要」と宣言しながらツールを呼び出したターンの強制確認理由
   private _cotMismatchReason: string | null = null;
+  // 非対話モード（ヘッドレスCLI / MCPサーバー用）: 確認プロンプトを出さず即 fail-closed 拒否する
+  private _nonInteractive = false;
 
   /** 封じ込め下で bash 確認を自動許可した回数（W3 サマリ）。 */
   getContainmentAutoAllowCount(): number {
@@ -258,7 +260,9 @@ export class PermissionManager {
      * 引数は追加した allow ルール (例: "cli:file_write")。
      */
     private onPermanentAllowRule?: (rule: string) => void,
+    options?: { nonInteractive?: boolean },
   ) {
+    this._nonInteractive = options?.nonInteractive ?? false;
     this.sandbox = new Sandbox(securityConfig);
     // 5.3: 背景面の autorun。 未指定は true (非同期面では同期確認が成立しないため既定で autorun)。
     this.discordAutorun = securityConfig.discordAutorun ?? true;
@@ -303,6 +307,15 @@ export class PermissionManager {
   }
 
   // --- 自律実行モード ---
+
+  /** 非対話（fail-closed）モードの ON/OFF を切り替え */
+  setNonInteractive(enabled: boolean): void {
+    this._nonInteractive = enabled;
+  }
+
+  isNonInteractive(): boolean {
+    return this._nonInteractive;
+  }
 
   /** 自律実行モードの ON/OFF を切り替え */
   setAutorunMode(enabled: boolean): void {
@@ -767,6 +780,13 @@ export class PermissionManager {
     /** 確認の理由 (MCP の検査器が引っかけた所など)。 確認の画面に出す */
     notice?: string,
   ): Promise<{ allowed: boolean; reason?: string; abortExecution?: boolean }> {
+    if (this._nonInteractive) {
+      return {
+        allowed: false,
+        reason: `非対話モードのため ${toolName} の実行確認は自動拒否されました (fail-closed)${notice ? `: ${notice}` : ""}`,
+      };
+    }
+
     // 並列ツール実行時でも確認を1件ずつ直列化する
     let resolveQueue!: () => void;
     const prev = this._permissionQueue;
@@ -825,6 +845,13 @@ export class PermissionManager {
     toolName: string,
     params: Record<string, unknown>,
   ): Promise<{ allowed: boolean; reason?: string; abortExecution?: boolean }> {
+    if (this._nonInteractive) {
+      return {
+        allowed: false,
+        reason: `非対話モードのため Native Computer Use (${toolName}) は拒否されました (fail-closed)`,
+      };
+    }
+
     let resolveQueue!: () => void;
     const previous = this._permissionQueue;
     this._permissionQueue = new Promise<void>((resolve) => {

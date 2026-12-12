@@ -1,7 +1,7 @@
 # 引き継ぎ書: ヘッドレス実行 & Stdio MCP サーバー実装
 
 > **作成日**: 2026-12-12
-> **最終更新**: 2026-12-12（M1 完了準備）
+> **最終更新**: 2026-12-12（M2 完了準備）
 > **設計書**: [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md)
 > **ToDo**: [todo-headless-and-mcp-server.md](todo-headless-and-mcp-server.md)
 > **目的**: 作業が中断しても、別のセッション・別の担当者から迷わず設計・ToDo どおりに続きを再開できるようにする。
@@ -12,8 +12,8 @@
 
 | マイルストーン | 内容 | 状態 | コミット SHA |
 |---|---|---|---|
-| M1 | 設計書・ToDo・引き継ぎ書の作成と `docs/README.md` 登録 | **進行中（今回コミット対象）** | （M2 着手時に M1 の SHA を記録） |
-| M2 | 共通ヘッドレス実行コア（`src/headless/`）＋非対話権限＋単体テスト | 未着手 | - |
+| M1 | 設計書・ToDo・引き継ぎ書の作成と `docs/README.md` 登録 | **完了** | `b97a022`（CI 復旧: `dc9768e` / CI Run `48983172653` 全通過） |
+| M2 | 共通ヘッドレス実行コア（`src/headless/`）＋非対話権限＋単体テスト | **進行中（今回コミット対象）** | （M3 着手時に M2 の SHA を記録） |
 | M3 | ヘッドレス CLI（`localllm ask` / `localllm exec`）＋ E2E テスト | 未着手 | - |
 | M4 | Stdio MCP サーバー（`localllm mcp serve`）＋ `MCPClient` 結合 E2E | 未着手 | - |
 | M5 | ドキュメント統合・Antigravity 活用ガイド・実機評価・最終 CI 確認 | 未着手 | - |
@@ -37,21 +37,18 @@
 
 ---
 
-## 3. 次にやること（再開時の出発点: M2）
+## 3. 次にやること（再開時の出発点: M3）
 
-中断後に再開する場合は、以下の順で **M2** に着手する。
+中断後に再開する場合は、以下の順で **M3** に着手する。
 
-1. [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md) の §2〜§4 と [todo-headless-and-mcp-server.md](todo-headless-and-mcp-server.md) の M2 を読む。
-2. 本ファイルの §1 表にある M1 の完了コミット SHA を `git log -n 5 --oneline` で確認し、M2 のコミット前に追記する。
-3. 以下のモジュールを順に実装する:
-   - `src/headless/types.ts`
-   - `src/headless/serial-queue.ts`
-   - `src/headless/stdio-guard.ts`
-   - `src/headless/model-runtime.ts`
-   - `src/headless/output-validator.ts`（`src/tools/definitions/federated-delegate.ts` とロジック統一を確認）
-   - `src/security/permission-manager.ts`（`nonInteractive` モード追加）
-   - `src/headless/runner.ts`
-4. `tests/headless/*.test.ts` と `PermissionManager` 非対話テストを作成して検証を通し、ToDo・本引き継ぎ書を更新してからコミット・push する。
+1. [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md) の §5 と [todo-headless-and-mcp-server.md](todo-headless-and-mcp-server.md) の M3 を読む。
+2. 本ファイルの §1 表にある M2 の完了コミット SHA を `git log -n 5 --oneline` で確認し、M3 のコミット前に追記する。
+3. 以下のモジュールとテストを順に実装・検証する:
+   - `src/headless/cli.ts`（`localllm ask` / `localllm exec` の引数パース・stdin 読込・text/json 整形・終了コード 0/1/2）
+   - `src/index.ts`（TUI 初期化前での `ask` / `exec` サブコマンド分岐と `HELP_TEXT` 更新）
+   - `tests/headless/cli.test.ts`（引数パース・終了コード・JSON スキーマ）
+   - `tests/e2e/headless-mcp.e2e.test.ts`（実子プロセス＋モック LLM サーバーによる `ask` / `exec` E2E）
+4. `npm run lint` / `npm run test:coverage` / `npm run test:e2e` を通し、ToDo・本引き継ぎ書を更新してからコミット・push・CI 確認を行う。
 
 ---
 

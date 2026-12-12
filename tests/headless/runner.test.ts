@@ -1,0 +1,384 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getDefaultConfig, type Config } from "../../src/config/types.js";
+import { runHeadlessAsk, runHeadlessExec, runHeadlessStatus } from "../../src/headless/runner.js";
+import { SerialExecutionQueue } from "../../src/headless/serial-queue.js";
+import type { ChatChunk, ChatParams, ChatWithToolsParams, LLMProvider } from "../../src/providers/base-provider.js";
+import { nonTTYReader } from "../../src/utils/non-tty-reader.js";
+import { safeResolvePath } from "../../src/utils/platform.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "localllm-runner-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeConfig(): Config {
+  const cfg = getDefaultConfig();
+  cfg.mainLLM = {
+    providerType: "ollama",
+    baseUrl: "http://127.0.0.1:11434",
+    model: "qwen3.5:27b",
+    contextWindow: 131072,
+  };
+  return cfg;
+}
+
+function makeDeps(provider: LLMProvider, queue = new SerialExecutionQueue()) {
+  const cfg = makeConfig();
+  return {
+    queue,
+    runtimeDeps: {
+      configExists: () => true,
+      loadConfig: () => cfg,
+      reconcileSlotsFromConfig: () => {},
+      createProvider: () => provider,
+      listEntries: () => [],
+      getSlots: () => ({ main: "" }),
+    },
+  };
+}
+
+function makeMockProvider(handlers: {
+  chat?: (params: ChatParams) => AsyncGenerator<ChatChunk>;
+  chatWithTools?: (params: ChatWithToolsParams) => AsyncGenerator<ChatChunk>;
+  testConnection?: () => Promise<boolean>;
+}): LLMProvider {
+  return {
+    providerType: "ollama",
+    testConnection: handlers.testConnection ?? (async () => true),
+    listModels: async () => [],
+    getModelInfo: async () => ({ name: "qwen3.5:27b", contextLength: 131072 }),
+    chat:
+      handlers.chat ??
+      async function* () {
+        yield { type: "done" };
+      },
+    chatWithTools:
+      handlers.chatWithTools ??
+      async function* () {
+        yield { type: "done" };
+      },
+    supportsVision: async () => false,
+    chatWithVision: async function* () {
+      yield { type: "done" };
+    },
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("headless runner", () => {
+  it("runHeadlessAsk: 正常応答・usage・disableThinking を返し、空入力は INVALID_ARGUMENT にする", async () => {
+    let seenDisableThinking: boolean | undefined;
+    const provider = makeMockProvider({
+      chat: async function* (params) {
+        seenDisableThinking = params.disableThinking;
+        yield { type: "text", text: "Hello " };
+        yield { type: "text", text: "World" };
+        yield { type: "done", usage: { promptTokens: 12, completionTokens: 4, cachedTokens: 8 } };
+      },
+    });
+
+    const emptyRes = await runHeadlessAsk({ prompt: "   " }, makeDeps(provider));
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.error?.code).toBe("INVALID_ARGUMENT");
+
+    const okRes = await runHeadlessAsk(
+      { prompt: "Say hello", system: "Be concise", disableThinking: true },
+      makeDeps(provider),
+    );
+    expect(okRes.ok).toBe(true);
+    expect(okRes.answer).toBe("Hello World");
+    expect(okRes.model).toBe("qwen3.5:27b");
+    expect(okRes.provider).toBe("ollama");
+    expect(okRes.usage).toEqual({ promptTokens: 12, completionTokens: 4, cachedTokens: 8 });
+    expect(seenDisableThinking).toBe(true);
+  });
+
+  it("runHeadlessAsk: レート制限エラー時は自動リトライせず RATE_LIMITED で即失敗する", async () => {
+    const chatSpy = vi.fn(async function* (): AsyncGenerator<ChatChunk> {
+      yield { type: "error", error: "HTTP 429: Too Many Requests" };
+    });
+    const provider = makeMockProvider({ chat: chatSpy });
+
+    const res = await runHeadlessAsk({ prompt: "hello" }, makeDeps(provider));
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe("RATE_LIMITED");
+    expect(chatSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("runHeadlessAsk: タイムアウト時は TIMEOUT エラーを返す", async () => {
+    const provider = makeMockProvider({
+      chat: async function* (params) {
+        await new Promise<void>((_, reject) => {
+          params.signal?.addEventListener("abort", () => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+        yield { type: "done" };
+      },
+    });
+
+    const res = await runHeadlessAsk({ prompt: "slow", timeoutMs: 30 }, makeDeps(provider));
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe("TIMEOUT");
+  });
+
+  it("runHeadlessExec: read-only では検索/読取ツールのみを公開し、書き込み要求や allowBash を拒否する", async () => {
+    const workDir = makeTempDir();
+    fs.writeFileSync(path.join(workDir, "note.txt"), "alpha\n", "utf-8");
+
+    const badCombo = await runHeadlessExec({ task: "inspect", mode: "read-only", allowBash: true, cwd: workDir });
+    expect(badCombo.ok).toBe(false);
+    expect(badCombo.error?.code).toBe("INVALID_ARGUMENT");
+
+    let exposedToolNames: string[] = [];
+    let turn = 0;
+    const provider = makeMockProvider({
+      chatWithTools: async function* (params) {
+        turn++;
+        if (turn === 1) {
+          exposedToolNames = params.tools.map((t) => t.function.name);
+          yield {
+            type: "tool_call",
+            toolCall: {
+              id: "tc-1",
+              type: "function",
+              function: { name: "file_write", arguments: JSON.stringify({ file_path: "x.txt", content: "bad" }) },
+            },
+          };
+          yield { type: "done" };
+          return;
+        }
+        yield { type: "text", text: "Read-only respected." };
+        yield { type: "done" };
+      },
+    });
+
+    const res = await runHeadlessExec({ task: "read note", mode: "read-only", cwd: workDir }, makeDeps(provider));
+    expect(res.ok).toBe(true);
+    expect(exposedToolNames.sort()).toEqual(["file_read", "glob", "grep"]);
+    expect(res.toolCalls).toEqual([{ name: "file_write", success: false, error: "Unknown tool: file_write" }]);
+    expect(fs.existsSync(path.join(workDir, "x.txt"))).toBe(false);
+  });
+
+  it("runHeadlessExec: edit モードでワークスペース内にファイルを作成し、期待出力 validation を通過する", async () => {
+    const workDir = makeTempDir();
+    const readLineSpy = vi.spyOn(nonTTYReader, "readLine");
+    let turn = 0;
+    const provider = makeMockProvider({
+      chatWithTools: async function* () {
+        turn++;
+        if (turn === 1) {
+          yield {
+            type: "tool_call",
+            toolCall: {
+              id: "tc-write",
+              type: "function",
+              function: {
+                name: "file_write",
+                arguments: JSON.stringify({ file_path: "hello.ts", content: "export const greeting = 'hi';\n" }),
+              },
+            },
+          };
+          yield { type: "done", usage: { promptTokens: 20, completionTokens: 10 } };
+          return;
+        }
+        yield { type: "text", text: "CREATED hello.ts" };
+        yield { type: "done", usage: { promptTokens: 30, completionTokens: 5 } };
+      },
+    });
+
+    const res = await runHeadlessExec(
+      {
+        task: "Create hello.ts",
+        mode: "edit",
+        cwd: workDir,
+        expected: {
+          expectedFilePath: "hello.ts",
+          expectedFileContains: "export const greeting",
+          expectedResponseContains: "CREATED",
+          expectedMinBytes: 10,
+        },
+      },
+      makeDeps(provider),
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.turns).toBe(2);
+    expect(res.changedFiles).toEqual([safeResolvePath(path.join(workDir, "hello.ts"))]);
+    expect(res.validation).toEqual({ checked: true, passed: true, reasons: [] });
+    expect(res.usage).toEqual({ promptTokens: 50, completionTokens: 15 });
+    expect(fs.readFileSync(path.join(workDir, "hello.ts"), "utf-8")).toContain("export const greeting");
+    expect(readLineSpy).not.toHaveBeenCalled();
+  });
+
+  it("runHeadlessExec: サンドボックス外のパス書き込みを非対話で拒否し、期待出力失敗時は VALIDATION_FAILED を返す", async () => {
+    const workDir = makeTempDir();
+    const outsideDir = makeTempDir();
+    const outsideTarget = path.join(outsideDir, "secret.txt");
+    const readLineSpy = vi.spyOn(nonTTYReader, "readLine");
+
+    let turn = 0;
+    const provider = makeMockProvider({
+      chatWithTools: async function* () {
+        turn++;
+        if (turn === 1) {
+          yield {
+            type: "tool_call",
+            toolCall: {
+              id: "tc-out",
+              type: "function",
+              function: {
+                name: "file_write",
+                arguments: JSON.stringify({ file_path: outsideTarget, content: "pwned" }),
+              },
+            },
+          };
+          yield { type: "done" };
+          return;
+        }
+        yield { type: "text", text: "Blocked outside write." };
+        yield { type: "done" };
+      },
+    });
+
+    const res = await runHeadlessExec(
+      {
+        task: "Try writing outside",
+        mode: "edit",
+        cwd: workDir,
+        expected: { expectedFilePath: "must-exist.txt" },
+      },
+      makeDeps(provider),
+    );
+
+    expect(res.ok).toBe(false);
+    expect(res.toolCalls[0]?.success).toBe(false);
+    expect(res.toolCalls[0]?.error).toContain("サンドボックス外");
+    expect(res.error?.code).toBe("VALIDATION_FAILED");
+    expect(fs.existsSync(outsideTarget)).toBe(false);
+    expect(readLineSpy).not.toHaveBeenCalled();
+  });
+
+  it("runHeadlessExec: maxTurns 到達時は EXECUTION_ERROR を返す", async () => {
+    const workDir = makeTempDir();
+    const provider = makeMockProvider({
+      chatWithTools: async function* () {
+        yield {
+          type: "tool_call",
+          toolCall: {
+            id: "tc-loop",
+            type: "function",
+            function: { name: "glob", arguments: JSON.stringify({ pattern: "*" }) },
+          },
+        };
+        yield { type: "done" };
+      },
+    });
+
+    const res = await runHeadlessExec(
+      { task: "loop forever", mode: "read-only", cwd: workDir, maxTurns: 2 },
+      makeDeps(provider),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.turns).toBe(2);
+    expect(res.error?.code).toBe("EXECUTION_ERROR");
+  });
+
+  it("runHeadlessExec: worktree モードは作成・finalize・diff 収集を行い、作成失敗時に shared へフォールバックしない", async () => {
+    const workDir = makeTempDir();
+    const wtDir = makeTempDir();
+    const provider = makeMockProvider({
+      chatWithTools: async function* () {
+        yield { type: "text", text: "worktree done" };
+        yield { type: "done" };
+      },
+    });
+
+    const finalizeSpy = vi.fn(() => ({
+      workspaceId: "ws123",
+      worktreePath: wtDir,
+      baseCommit: "abc1234",
+      workspaceState: "changed",
+      changedFiles: ["src/demo.ts"],
+    }));
+
+    const depsOk = {
+      ...makeDeps(provider),
+      createWorktreeManager: () => ({
+        create: () => ({
+          mode: "worktree" as const,
+          root: wtDir,
+          mainCheckoutRoot: workDir,
+          workspaceId: "ws123",
+          baseCommit: "abc1234",
+        }),
+        finalize: finalizeSpy,
+        diff: () => ({ text: "diff --git a/src/demo.ts b/src/demo.ts", changedFiles: ["src/demo.ts"] }),
+      }),
+    };
+
+    const resOk = await runHeadlessExec({ task: "worktree task", mode: "worktree", cwd: workDir }, depsOk);
+    expect(resOk.ok).toBe(true);
+    expect(finalizeSpy).toHaveBeenCalledOnce();
+    expect(resOk.worktree?.workspaceId).toBe("ws123");
+    expect(resOk.worktree?.diff).toContain("diff --git");
+    expect(resOk.changedFiles).toEqual(["src/demo.ts"]);
+
+    const chatSpy = vi.fn();
+    const depsFail = {
+      ...makeDeps(makeMockProvider({ chatWithTools: chatSpy })),
+      createWorktreeManager: () => {
+        throw new Error("main checkout is dirty");
+      },
+    };
+    const resFail = await runHeadlessExec({ task: "worktree fail", mode: "worktree", cwd: workDir }, depsFail);
+    expect(resFail.ok).toBe(false);
+    expect(resFail.error?.code).toBe("EXECUTION_ERROR");
+    expect(resFail.error?.message).toContain("dirty");
+    expect(chatSpy).not.toHaveBeenCalled();
+  });
+
+  it("同一キュー上の複数実行が必ず直列化される", async () => {
+    const queue = new SerialExecutionQueue();
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const provider = makeMockProvider({
+      chat: async function* () {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 20));
+        inFlight--;
+        yield { type: "text", text: "ok" };
+        yield { type: "done" };
+      },
+    });
+
+    const [a, b] = await Promise.all([
+      runHeadlessAsk({ prompt: "q1" }, makeDeps(provider, queue)),
+      runHeadlessAsk({ prompt: "q2" }, makeDeps(provider, queue)),
+    ]);
+
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(maxInFlight).toBe(1);
+
+    const status = await runHeadlessStatus({ probe: false }, makeDeps(provider, queue));
+    expect(status.ok).toBe(true);
+    expect(status.queue).toEqual({ running: false, pending: 0 });
+  });
+});
