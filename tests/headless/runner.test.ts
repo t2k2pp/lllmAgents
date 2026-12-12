@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDefaultConfig, type Config } from "../../src/config/types.js";
+import { LLMLogger } from "../../src/agent/llm-logger.js";
 import { runHeadlessAsk, runHeadlessExec, runHeadlessStatus } from "../../src/headless/runner.js";
 import { SerialExecutionQueue } from "../../src/headless/serial-queue.js";
 import type { ChatChunk, ChatParams, ChatWithToolsParams, LLMProvider } from "../../src/providers/base-provider.js";
@@ -380,5 +381,112 @@ describe("headless runner", () => {
     const status = await runHeadlessStatus({ probe: false }, makeDeps(provider, queue));
     expect(status.ok).toBe(true);
     expect(status.queue).toEqual({ running: false, pending: 0 });
+  });
+});
+
+describe("headless runner のセッションログ", () => {
+  function readLog(file: string): Record<string, unknown>[] {
+    return fs
+      .readFileSync(file, "utf-8")
+      .split("\n")
+      .filter((l) => l.trim())
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+  }
+
+  function loggerDeps(provider: LLMProvider, logsDir: string, files: string[]) {
+    return {
+      ...makeDeps(provider),
+      createLogger: () => {
+        const logger = new LLMLogger("headless", `s${files.length}`, { logsDir });
+        files.push(logger.getFilePath());
+        return logger;
+      },
+    };
+  }
+
+  it("ask は依頼・応答・結末を surface と作業フォルダつきで残す", async () => {
+    const logsDir = makeTempDir();
+    const files: string[] = [];
+    const provider = makeMockProvider({
+      chat: async function* () {
+        yield { type: "text", text: "pong" };
+        yield { type: "done", usage: { promptTokens: 7, completionTokens: 2 } };
+      },
+    });
+    const res = await runHeadlessAsk({ prompt: "ping", surface: "mcp" }, loggerDeps(provider, logsDir, files));
+    expect(res.ok).toBe(true);
+    const entries = readLog(files[0] ?? "");
+    expect(entries.map((e) => e.type)).toEqual(["request", "response", "run_result"]);
+    expect(entries[0]).toMatchObject({ surface: "mcp", cwd: process.cwd(), model: "qwen3.5:27b" });
+    expect(JSON.stringify(entries[0]?.messages)).toContain("ping");
+    expect(entries[1]).toMatchObject({ text: "pong", tokensIn: 7, tokensOut: 2 });
+    expect(entries[2]).toMatchObject({ command: "ask", ok: true, answer: "pong" });
+  });
+
+  it("exec はツール往復と変更ファイルを残し、失敗でも結末を残す", async () => {
+    const workDir = makeTempDir();
+    const logsDir = makeTempDir();
+    const files: string[] = [];
+    let turn = 0;
+    const provider = makeMockProvider({
+      chatWithTools: async function* () {
+        turn++;
+        if (turn === 1) {
+          yield {
+            type: "tool_call",
+            toolCall: {
+              id: "tc-w",
+              type: "function",
+              function: { name: "file_write", arguments: JSON.stringify({ file_path: "a.txt", content: "x" }) },
+            },
+          };
+          yield { type: "done" };
+          return;
+        }
+        yield { type: "text", text: "done" };
+        yield { type: "done" };
+      },
+    });
+    const ok = await runHeadlessExec(
+      { task: "write a.txt", mode: "edit", cwd: workDir },
+      loggerDeps(provider, logsDir, files),
+    );
+    expect(ok.ok).toBe(true);
+    const entries = readLog(files[0] ?? "");
+    expect(entries.map((e) => e.type)).toEqual([
+      "request",
+      "response",
+      "tool_result",
+      "request",
+      "response",
+      "run_result",
+    ]);
+    expect(entries.every((e) => e.surface === "headless" && e.cwd === path.resolve(workDir))).toBe(true);
+    expect(entries[2]).toMatchObject({ toolName: "file_write", success: true });
+    expect(entries[5]).toMatchObject({ command: "exec", ok: true, mode: "edit", turns: 2 });
+
+    const bad = await runHeadlessExec(
+      { task: "inspect", mode: "read-only", allowBash: true, cwd: workDir },
+      loggerDeps(provider, logsDir, files),
+    );
+    expect(bad.ok).toBe(false);
+    const badEntries = readLog(files[1] ?? "");
+    expect(badEntries.map((e) => e.type)).toEqual(["request", "run_result"]);
+    expect(badEntries[1]).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENT" });
+  });
+
+  it("createLogger を渡さなければ ~/.localllm/logs/sessions に headless のログを書く", async () => {
+    const provider = makeMockProvider({
+      chat: async function* () {
+        yield { type: "text", text: "ok" };
+        yield { type: "done" };
+      },
+    });
+    const sessionsDir = path.join(os.homedir(), ".localllm", "logs", "sessions");
+    const before = new Set(fs.existsSync(sessionsDir) ? fs.readdirSync(sessionsDir) : []);
+    await runHeadlessAsk({ prompt: "default logger" }, makeDeps(provider));
+    const created = fs.readdirSync(sessionsDir).filter((f) => !before.has(f));
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatch(/_headless\.jsonl$/);
   });
 });

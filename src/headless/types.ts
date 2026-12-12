@@ -62,6 +62,8 @@ export interface HeadlessAskOptions {
   disableThinking?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** セッションログに残す呼び出し元 (`headless` = CLI の ask/exec, `mcp` = MCP サーバー経由)。 省略時は `headless`。 */
+  surface?: string;
 }
 
 export interface HeadlessExecOptions {
@@ -75,6 +77,8 @@ export interface HeadlessExecOptions {
   expected?: ExpectedOutputSpec;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** セッションログに残す呼び出し元 (`headless` = CLI の ask/exec, `mcp` = MCP サーバー経由)。 省略時は `headless`。 */
+  surface?: string;
 }
 
 export interface HeadlessStatusOptions {

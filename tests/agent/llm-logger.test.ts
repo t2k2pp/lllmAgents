@@ -229,14 +229,45 @@ describe("LLMLogger privacy / capacity", () => {
     expect(readEntries(logger).find((e) => e.type === "prefix_break")).toMatchObject({ toolsChanged: true });
   });
 
-  it("単一ファイル上限に達した後はlog_limitを残して追記を止める", () => {
+  it("単一ファイル上限に達したら log_limit に行き先を残して続きのファイルへ書く", () => {
     const logger = new LLMLogger("cap", "cap", { logsDir: tmpHome, maxFileBytes: 600 });
+    const first = logger.getFilePath();
     logger.logResponse({ model: "m", text: "x".repeat(300) });
     logger.logResponse({ model: "m", text: "y".repeat(300) });
     logger.logResponse({ model: "m", text: "z".repeat(300) });
-    const raw = fs.readFileSync(logger.getFilePath(), "utf-8");
+    const raw = fs.readFileSync(first, "utf-8");
     expect(Buffer.byteLength(raw, "utf-8")).toBeLessThanOrEqual(600);
     expect(raw).toContain('"type":"log_limit"');
-    expect(raw).not.toContain("zzz");
+    expect(raw).toContain('"continuedIn":"cap_cap.2.jsonl"');
+    expect(raw).not.toContain("yyy");
+    // 捨てずに続きのファイルへ
+    const second = path.join(tmpHome, "cap_cap.2.jsonl");
+    expect(fs.readFileSync(second, "utf-8")).toContain("yyy");
+    expect(fs.readFileSync(second, "utf-8")).toContain('"continuedIn":"cap_cap.3.jsonl"');
+    expect(path.basename(logger.getFilePath())).toBe("cap_cap.3.jsonl");
+    expect(fs.readFileSync(logger.getFilePath(), "utf-8")).toContain("zzz");
+  });
+
+  it("上限を超える 1 行でも空のファイルには書き、続きのファイルを増やし続けない", () => {
+    const logger = new LLMLogger("big", "big", { logsDir: tmpHome, maxFileBytes: 100 });
+    logger.logResponse({ model: "m", text: "q".repeat(500) });
+    expect(path.basename(logger.getFilePath())).toBe("big_big.jsonl");
+    expect(fs.readFileSync(logger.getFilePath(), "utf-8")).toContain("qqq");
+  });
+
+  it("同じ sid で作り直したときは最後の続きのファイルから書く", () => {
+    const a = new LLMLogger("re", "re", { logsDir: tmpHome, maxFileBytes: 400 });
+    a.logResponse({ model: "m", text: "a".repeat(300) });
+    a.logResponse({ model: "m", text: "b".repeat(300) });
+    const b = new LLMLogger("re", "re", { logsDir: tmpHome, maxFileBytes: 400 });
+    expect(path.basename(b.getFilePath())).toBe("re_re.2.jsonl");
+  });
+
+  it("文脈の cwd を各行に入れる", () => {
+    const logger = new LLMLogger("ctx", "ctx", { logsDir: tmpHome });
+    logger.setContext(() => ({ surface: "mcp", cwd: "C:/work" }));
+    logger.logRunResult({ command: "ask", ok: true, durationMs: 1 });
+    const line = JSON.parse(fs.readFileSync(logger.getFilePath(), "utf-8").trim());
+    expect(line).toMatchObject({ type: "run_result", surface: "mcp", cwd: "C:/work", ok: true });
   });
 });
