@@ -20,25 +20,26 @@
 
 ## マイルストーンとチェックリスト
 
-### M1: 設計書・ToDo・引き継ぎ書の作成（現在地）
+### M1: 設計書・ToDo・引き継ぎ書の作成（完了）
 - [x] リポジトリの既存設計・テスト方針・コミット規約・CI 構成を確認する
 - [x] `docs/headless-and-mcp-server-design.md` を作成する
 - [x] `docs/todo-headless-and-mcp-server.md` を作成する
 - [x] `docs/handover-headless-and-mcp-server.md` を作成する
 - [x] `docs/README.md` の索引へ設計書・ToDo・引き継ぎ書を登録する
 - [x] `core.hooksPath=.githooks` の有効化と `npm run lint` のエラー 0 を確認する
-- [ ] コミット・push・CI 通過を確認する（SHA・完了反映は M2 着手時に記録）
+- [x] コミット・push・CI 通過を確認する（`b97a022`、CI 復旧 `dc9768e`、CI Run `48983172653` 全通過）
 
-### M2: 共通ヘッドレス実行コア（`src/headless/`）と非対話権限の実装
-- [ ] `src/headless/types.ts` を実装（リクエスト・レスポンス・エラー・Validation 型定義）
-- [ ] `src/headless/serial-queue.ts` を実装（FIFO 逐次キュー、Abort 対応）
-- [ ] `src/headless/stdio-guard.ts` を実装（生 stdout 保持、`console.*` の stderr リダイレクト＋復元）
-- [ ] `src/headless/model-runtime.ts` を実装（非対話設定読込・スロット/モデル解決・fail-fast 検証・疎通プローブ）
-- [ ] `src/headless/output-validator.ts` を実装（`federated-delegate.ts` と整合する期待出力検証）
-- [ ] `src/security/permission-manager.ts` に `nonInteractive` モードを追加（stdin 待ちせず即 fail-closed 拒否）
-- [ ] `src/headless/runner.ts` を実装（`runHeadlessStatus`, `runHeadlessAsk`, `runHeadlessExec`、`read-only`/`edit`/`worktree` モード、レート制限即停止）
-- [ ] M2 ユニットテスト一式（`tests/headless/` および非対話権限テスト）を追加する
-- [ ] `npm run lint` / `npm run test:coverage` / `npm run test:e2e` を実行し、ToDo・引き継ぎ書を更新してコミット・push・CI 確認
+### M2: 共通ヘッドレス実行コア（`src/headless/`）と非対話権限の実装（現在地）
+- [x] `src/headless/types.ts` を実装（リクエスト・レスポンス・エラー・Validation 型定義）
+- [x] `src/headless/serial-queue.ts` を実装（FIFO 逐次キュー、Abort 対応）
+- [x] `src/headless/stdio-guard.ts` を実装（生 stdout 保持、`console.*` の stderr リダイレクト＋復元）
+- [x] `src/headless/model-runtime.ts` を実装（非対話設定読込・スロット/モデル解決・fail-fast 検証・疎通プローブ）
+- [x] `src/headless/output-validator.ts` を実装（`federated-delegate.ts` と整合する期待出力検証）
+- [x] `src/security/permission-manager.ts` に `nonInteractive` モードを追加（stdin 待ちせず即 fail-closed 拒否）
+- [x] `src/headless/runner.ts` を実装（`runHeadlessStatus`, `runHeadlessAsk`, `runHeadlessExec`、`read-only`/`edit`/`worktree` モード、レート制限即停止）
+- [x] M2 ユニットテスト一式（`tests/headless/` および非対話権限テスト）を追加する
+- [x] `npm run lint` と M2 関連テストを通過させ、ToDo・引き継ぎ書を更新する
+- [ ] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（SHA・完了反映は M3 着手時に記録）
 
 ### M3: ヘッドレス CLI（提案B: `localllm ask` / `localllm exec`）の実装
 - [ ] `src/headless/cli.ts` を実装（引数パース、非TTY stdin 読込、text/json 整形、終了コード 0/1/2）
