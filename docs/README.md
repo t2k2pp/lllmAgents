@@ -158,6 +158,8 @@ Status の記載が無いものは `implemented`。
 | [autonomy-improvement-proposal.md](autonomy-improvement-proposal.md) | proposal | 自律性向上の提案 (A-1〜A-6・B-1 は実装済み。 A-7〜A-9・B-2・B-3 が未着手) |
 | [changelog-feature-backlog.md](changelog-feature-backlog.md) | proposal | Claude Code changelog 由来の機能バックログ |
 | [openclaw-compat-addon-feasibility.md](openclaw-compat-addon-feasibility.md) | proposal | OpenClaw 互換アドオンの実現性調査と設計 |
+| [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md) | design | ヘッドレス CLI (`localllm ask` / `exec`) と Stdio MCP サーバー (`localllm mcp serve`) の設計 |
+| [todo-headless-and-mcp-server.md](todo-headless-and-mcp-server.md) | in-progress | ヘッドレス CLI・Stdio MCP サーバー実装の ToDo とマイルストーン |
 
 ## 手順書・参照
 
@@ -172,6 +174,7 @@ Status の記載が無いものは `implemented`。
 - config の `mainLLM` / `secondLLM` / `visionLLM` と model-registry のスロットの二重管理: 「今は触らない」 と決定済み (external_design §2.6)
 - `/try` の評価役に Generator の作業ログを渡している件 (経緯を断つか): [evaluation-loop.md](evaluation-loop.md) §3.2.1
 - 次のチャットの出発点 (判断待ち 4 件・次の作業): [handover-2026-10-27-context-and-server.md](handover-2026-10-27-context-and-server.md)
+- ヘッドレス CLI・Stdio MCP サーバー実装の引き継ぎ書: [handover-headless-and-mcp-server.md](handover-headless-and-mcp-server.md)
 - コンテキストの整理の実機確認の結果と残り: [context-reduction-redesign.md](context-reduction-redesign.md) §15
 
 ## アーカイブ

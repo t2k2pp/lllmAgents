@@ -1,0 +1,63 @@
+# ToDo: ヘッドレス実行 & Stdio MCP サーバー実装
+
+> **作成日**: 2026-12-12
+> **ステータス**: `in-progress`
+> **設計書**: [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md)
+> **引き継ぎ書**: [handover-headless-and-mcp-server.md](handover-headless-and-mcp-server.md)
+
+---
+
+## 設計思想（作業前に必ず確認）
+
+- **共通コアの上に 2 つの入口**: 提案B（`localllm ask` / `localllm exec`）と提案A（`localllm mcp serve`）は共通実行コア `src/headless/` を共有し、ロジックを重複させない。
+- **フェイルファスト**: モデル未設定・暗号化キー未復号・未許可ツール・サーバー不通・レート制限時は、対話待ちや暗黙の代替を行わず、原因と回復手順を明示して即失敗させる。
+- **逐次実行**: 同一ローカルマシン／プロセス内での並列ファンアウトを禁止し、`SerialExecutionQueue` で FIFO 直列実行する。
+- **stdout / stderr の厳格分離**: TUI (`ScreenManager`) を起動せず、JSON / JSON-RPC 以外の出力はすべて stderr へ分離する。
+- **依存ゼロ**: 自前 JSON-RPC 2.0 over NDJSON stdio で実装し、`package.json` の `dependencies` を増やさない。
+- **実データ保護**: テスト・検証では一時 `HOME` / `USERPROFILE` を使用し、利用者の `~/.localllm` を絶対に変更しない。
+
+---
+
+## マイルストーンとチェックリスト
+
+### M1: 設計書・ToDo・引き継ぎ書の作成（現在地）
+- [x] リポジトリの既存設計・テスト方針・コミット規約・CI 構成を確認する
+- [x] `docs/headless-and-mcp-server-design.md` を作成する
+- [x] `docs/todo-headless-and-mcp-server.md` を作成する
+- [x] `docs/handover-headless-and-mcp-server.md` を作成する
+- [x] `docs/README.md` の索引へ設計書・ToDo・引き継ぎ書を登録する
+- [x] `core.hooksPath=.githooks` の有効化と `npm run lint` のエラー 0 を確認する
+- [ ] コミット・push・CI 通過を確認する（SHA・完了反映は M2 着手時に記録）
+
+### M2: 共通ヘッドレス実行コア（`src/headless/`）と非対話権限の実装
+- [ ] `src/headless/types.ts` を実装（リクエスト・レスポンス・エラー・Validation 型定義）
+- [ ] `src/headless/serial-queue.ts` を実装（FIFO 逐次キュー、Abort 対応）
+- [ ] `src/headless/stdio-guard.ts` を実装（生 stdout 保持、`console.*` の stderr リダイレクト＋復元）
+- [ ] `src/headless/model-runtime.ts` を実装（非対話設定読込・スロット/モデル解決・fail-fast 検証・疎通プローブ）
+- [ ] `src/headless/output-validator.ts` を実装（`federated-delegate.ts` と整合する期待出力検証）
+- [ ] `src/security/permission-manager.ts` に `nonInteractive` モードを追加（stdin 待ちせず即 fail-closed 拒否）
+- [ ] `src/headless/runner.ts` を実装（`runHeadlessStatus`, `runHeadlessAsk`, `runHeadlessExec`、`read-only`/`edit`/`worktree` モード、レート制限即停止）
+- [ ] M2 ユニットテスト一式（`tests/headless/` および非対話権限テスト）を追加する
+- [ ] `npm run lint` / `npm run test:coverage` / `npm run test:e2e` を実行し、ToDo・引き継ぎ書を更新してコミット・push・CI 確認
+
+### M3: ヘッドレス CLI（提案B: `localllm ask` / `localllm exec`）の実装
+- [ ] `src/headless/cli.ts` を実装（引数パース、非TTY stdin 読込、text/json 整形、終了コード 0/1/2）
+- [ ] `src/index.ts` に `ask` / `exec` 分岐（TUI 初期化前）と `HELP_TEXT` 更新を追加する
+- [ ] CLI 引数パース・終了コード・JSON スキーマのユニットテストを追加する
+- [ ] `tests/e2e/headless-mcp.e2e.test.ts` に実子プロセス + モック LLM サーバーによる `ask` / `exec` E2E テストを追加する
+- [ ] `npm run lint` / `npm run test:coverage` / `npm run test:e2e` を実行し、ToDo・引き継ぎ書を更新してコミット・push・CI 確認
+
+### M4: Stdio MCP サーバー（提案A: `localllm mcp serve`）の実装
+- [ ] `src/mcp/mcp-server.ts` を実装（JSON-RPC 2.0 over NDJSON、`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`）
+- [ ] 公開ツール 3 種（`localllm_status`, `localllm_ask`, `localllm_delegate`）の JSON Schema・annotations・逐次実行接続を実装する
+- [ ] `src/mcp/serve-cli.ts` を実装し、`src/index.ts` に `mcp serve` 分岐を追加する
+- [ ] `tests/mcp/mcp-server.test.ts`（プロトコル単体テスト）を追加する
+- [ ] `tests/e2e/headless-mcp.e2e.test.ts` に既存 `MCPClient` から `localllm mcp serve` へ接続する結合 E2E テストを追加する
+- [ ] `npm run lint` / `npm run test:coverage` / `npm run test:e2e` / `npm run validate:package` を実行し、ToDo・引き継ぎ書を更新してコミット・push・CI 確認
+
+### M5: ドキュメント整備・Antigravity 活用ガイド・実機評価・完了クローズ
+- [ ] `README.md` / `docs/external_design.md` / `docs/internal_design.md` / `CHANGELOG.md` へ新コマンド・MCP サーバー仕様を反映する
+- [ ] Antigravity 用 `mcp_config.json` 設定例および推奨ワークフロー（Skill テンプレート案・使い分け指針）を整理・文書化する
+- [ ] 設計書のステータスを `design` → `implemented` へ更新する
+- [ ] 一時ホーム隔離環境で実ローカル LLM サーバーおよび Antigravity MCP 接続の実機評価を実施し、評価結果を設計書 §7・引き継ぎ書へ記録する
+- [ ] 全検査（`npm run lint`, `npm run test:coverage`, `npm run test:e2e`, `npm run validate:package`, `npm run build`）を通し、コミット・push・全 OS CI 通過をもって完了とする
