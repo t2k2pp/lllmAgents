@@ -103,6 +103,7 @@ import { resolveStartupMode } from "./cli/startup-mode.js";
 import { parseResumeFlag, resolveResumeFlag } from "./cli/resume-flag.js";
 import { runUnityCommand } from "./unity/unity-integration.js";
 import { runHeadlessCli } from "./headless/cli.js";
+import { runMcpCli } from "./mcp/serve-cli.js";
 
 const HELP_TEXT = `LocalLLM Agent
 
@@ -110,6 +111,7 @@ Usage:
   localllm [options]
   localllm ask [-p <prompt>] [--model <ref>] [--output-format text|json]
   localllm exec [-p <task>] [--mode read-only|edit|worktree] [--output-format text|json]
+  localllm mcp serve [--cwd <path>] [--default-mode read-only|edit|worktree]
   localllm unity setup --project <path> [--revision <SHA>] [--command <executable>]
   localllm unity doctor --project <path> [--command <executable>]
 
@@ -146,6 +148,14 @@ async function main(): Promise<void> {
   if (args[0] === "ask" || args[0] === "exec") {
     try {
       process.exitCode = await runHeadlessCli(args[0], args.slice(1));
+    } finally {
+      await shutdownHttpClient();
+    }
+    return;
+  }
+  if (args[0] === "mcp") {
+    try {
+      process.exitCode = await runMcpCli(args.slice(1));
     } finally {
       await shutdownHttpClient();
     }

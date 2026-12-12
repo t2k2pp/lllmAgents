@@ -9,6 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MCPClient } from "../../src/mcp/mcp-client.js";
 import { type ChatMessage, MockLLMServer } from "./mock-llm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -37,6 +38,11 @@ function route(messages: ChatMessage[]) {
   }
   const lastUser = [...messages].reverse().find((m) => m.role === "user");
   const content = typeof lastUser?.content === "string" ? lastUser.content : JSON.stringify(lastUser?.content ?? "");
+  if (content.includes("MCP_WRITE_TASK")) {
+    return {
+      toolCalls: [{ name: "file_write", args: { file_path: "created-via-mcp.txt", content: "mcp-e2e-ok\n" } }],
+    };
+  }
   if (content.includes("WRITE_TASK")) {
     return {
       toolCalls: [{ name: "file_write", args: { file_path: "created.txt", content: "e2e-ok content\n" } }],
@@ -205,6 +211,57 @@ describe("E2E headless CLI (ask / exec)", () => {
       const missingJson = JSON.parse(missingCfgRes.stdout);
       expect(missingJson.ok).toBe(false);
       expect(missingJson.error.code).toBe("CONFIG_MISSING");
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+describe("E2E Stdio MCP Server (localllm mcp serve + MCPClient)", () => {
+  it(
+    "既存 MCPClient から localllm mcp serve へ接続し status / ask / delegate を連続実行できる",
+    async () => {
+      const client = new MCPClient({
+        name: "localllm-dogfood",
+        transport: "stdio",
+        command: process.execPath,
+        args: [TSX_CLI, ENTRY, "mcp", "serve", "--cwd", workspace],
+        env: { HOME: tmpHome, USERPROFILE: tmpHome },
+      });
+
+      try {
+        await client.connect();
+        expect(client.connected).toBe(true);
+        expect(client.tools.map((t) => t.name)).toEqual(["localllm_status", "localllm_ask", "localllm_delegate"]);
+
+        const statusRes = await client.callTool({ name: "localllm_status", arguments: { probe: true } });
+        expect(statusRes.isError).toBe(false);
+        const statusJson = JSON.parse(statusRes.content[0]?.text ?? "{}");
+        expect(statusJson.configured).toBe(true);
+        expect(statusJson.probe?.ok).toBe(true);
+
+        const askRes = await client.callTool({ name: "localllm_ask", arguments: { prompt: "PING" } });
+        expect(askRes.isError).toBe(false);
+        const askJson = JSON.parse(askRes.content[0]?.text ?? "{}");
+        expect(askJson.ok).toBe(true);
+        expect(askJson.answer).toContain("PONG-E2E");
+
+        const delegateRes = await client.callTool({
+          name: "localllm_delegate",
+          arguments: {
+            task: "MCP_WRITE_TASK",
+            mode: "edit",
+            expected_file_path: "created-via-mcp.txt",
+            expected_file_contains: "mcp-e2e-ok",
+          },
+        });
+        expect(delegateRes.isError).toBe(false);
+        const delegateJson = JSON.parse(delegateRes.content[0]?.text ?? "{}");
+        expect(delegateJson.ok).toBe(true);
+        expect(delegateJson.validation?.passed).toBe(true);
+        expect(fs.readFileSync(path.join(workspace, "created-via-mcp.txt"), "utf-8")).toContain("mcp-e2e-ok");
+      } finally {
+        await client.disconnect();
+      }
     },
     TEST_TIMEOUT_MS,
   );
