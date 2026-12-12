@@ -147,6 +147,7 @@ Status の記載が無いものは `implemented`。
 | [product-quality-cycle-skill.md](product-quality-cycle-skill.md) | | 観点を指定した品質レビュー・改善サイクルのスキル |
 | [unity-integration.md](unity-integration.md) | | Unity 連携 (`localllm unity setup / doctor`) |
 | [unity-production-recovery.md](unity-production-recovery.md) | | Unity 制作支援とコンテキストの復旧 |
+| [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md) | implemented | ヘッドレス CLI (`localllm ask` / `exec`) と Stdio MCP サーバー (`localllm mcp serve`) の設計・評価 ([ToDo](todo-headless-and-mcp-server.md) / [引き継ぎ](handover-headless-and-mcp-server.md)) |
 
 ## 構想・計画 (未実装)
 
@@ -158,8 +159,6 @@ Status の記載が無いものは `implemented`。
 | [autonomy-improvement-proposal.md](autonomy-improvement-proposal.md) | proposal | 自律性向上の提案 (A-1〜A-6・B-1 は実装済み。 A-7〜A-9・B-2・B-3 が未着手) |
 | [changelog-feature-backlog.md](changelog-feature-backlog.md) | proposal | Claude Code changelog 由来の機能バックログ |
 | [openclaw-compat-addon-feasibility.md](openclaw-compat-addon-feasibility.md) | proposal | OpenClaw 互換アドオンの実現性調査と設計 |
-| [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md) | design | ヘッドレス CLI (`localllm ask` / `exec`) と Stdio MCP サーバー (`localllm mcp serve`) の設計 |
-| [todo-headless-and-mcp-server.md](todo-headless-and-mcp-server.md) | in-progress | ヘッドレス CLI・Stdio MCP サーバー実装の ToDo とマイルストーン |
 
 ## 手順書・参照
 

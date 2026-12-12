@@ -1183,3 +1183,18 @@ plugin自体はコードとしてimportしない。hookとstdio MCPはlocal comm
   進み具合の判定 (`progress-judge.ts`。 脇の呼び出し) がある。 促しは揮発メッセージ (`Message.ephemeral`。 `docs/ephemeral-context-design.md`) として入れる。
 - **ToDo / Goal**: 戦略 ToDo (`docs/strategic-todo-design.md`)、 Goal Seek (`docs/goal-seek-mode-design.md`)、 依頼から Goal への昇格 (`docs/goal-promotion-design.md`)。
 
+---
+
+## 17. ヘッドレス実行コアと Stdio MCP サーバー
+
+対話 REPL とは独立した非対話ワーカー実行基盤（詳細: `docs/headless-and-mcp-server-design.md`）。`src/index.ts` の `installOutputRouter()` / `screen.start()` より前で `ask` / `exec` / `mcp` サブコマンドを分岐し、終了時に `shutdownHttpClient()` を呼んで clean exit する。
+
+- **`src/headless/`（共通実行コア）**:
+  - `serial-queue.ts`: `SerialExecutionQueue` により同一プロセス内の LLM 実行を FIFO 直列化（並列ファンアウト防止）。
+  - `stdio-guard.ts`: `console.log/info/warn/debug` を stderr へ逃がし、生 stdout を純粋 JSON / JSON-RPC 専用に保つ。
+  - `model-runtime.ts`: 非対話モデル解決と疎通確認（未設定・暗号化キー・未知参照は暗黙フォールバックせず fail-fast）。
+  - `output-validator.ts`: `expectedFilePath` / `expectedFileContains` / `expectedResponseContains` / `expectedMinBytes` の自動検証。
+  - `runner.ts`: `runHeadlessStatus` / `runHeadlessAsk` / `runHeadlessExec` を提供。`PermissionManager(..., { nonInteractive: true })` と軽量ツールセット、`WorktreeManager`（`worktree` モード時）を組み合わせる。
+  - `cli.ts`: `localllm ask` / `localllm exec` の引数パース・stdin 読込・終了コード (0/1/2) マッピング。
+- **`src/mcp/mcp-server.ts` & `src/mcp/serve-cli.ts`**: 外部依存なしの自前 JSON-RPC 2.0 over NDJSON サーバー。`initialize` / `ping` / `tools/list` / `tools/call`（`localllm_status`, `localllm_ask`, `localllm_delegate`）を `runner.ts` へ橋渡しする。
+

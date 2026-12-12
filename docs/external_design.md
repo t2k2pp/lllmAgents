@@ -1044,3 +1044,14 @@ plugin、skills、hooks、MCP、project指示、永続memory、custom agents、u
 safe modeは設定を永続変更せず、通常起動の挙動は変えない。resume、model変更、Room切替、
 input compression操作でsystem promptを再構築しても、project指示・memory・custom rulesを
 再注入しない。詳細は`docs/safe-mode-design.md`を参照。
+
+---
+
+## 16. ヘッドレス実行 (`ask` / `exec`) と Stdio MCP サーバー (`mcp serve`)
+
+対話 UI (`ScreenManager`) を起動せず、外部スクリプト・CI・Antigravity 等のオーケストレーターから `localllm` を非対話ワーカーとして利用するためのサブコマンド群を提供する（詳細: `docs/headless-and-mcp-server-design.md`）。
+
+- **`localllm ask`**: ツール呼び出しを伴わない単発推論（`-p` または非TTY stdin 入力、`--output-format text|json`、`--no-thinking`）。
+- **`localllm exec`**: モード限定（`read-only` / `edit` / `worktree`）のマルチターン実行と期待出力の自動検証（`--expected-file` 等）。`PermissionManager` は `nonInteractive: true` となり、確認ダイアログ待ちを行わず未許可操作を即 fail-closed 拒否する。
+- **終了コード**: `0`（成功）、`1`（実行エラー / validation 失敗 / レート制限 / タイムアウト）、`2`（CLI 引数エラー / 設定不備）。
+- **`localllm mcp serve`**: JSON-RPC 2.0 over NDJSON stdio による MCP サーバーを起動し、`localllm_status`・`localllm_ask`・`localllm_delegate` を公開する。ログ類はすべて stderr へ分離され、同一プロセス内の LLM 呼び出しは FIFO 逐次キューで直列化される。

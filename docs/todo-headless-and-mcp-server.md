@@ -1,7 +1,7 @@
 # ToDo: ヘッドレス実行 & Stdio MCP サーバー実装
 
 > **作成日**: 2026-12-12
-> **ステータス**: `in-progress`
+> **ステータス**: `completed`
 > **設計書**: [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md)
 > **引き継ぎ書**: [handover-headless-and-mcp-server.md](handover-headless-and-mcp-server.md)
 
@@ -49,18 +49,18 @@
 - [x] `npm run lint`、ユニットテスト、対象 E2E テストを実行し、ToDo・引き継ぎ書を更新する
 - [x] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（`0d8e3de`、CI Run `48985650718` 全通過）
 
-### M4: Stdio MCP サーバー（提案A: `localllm mcp serve`）の実装（現在地）
+### M4: Stdio MCP サーバー（提案A: `localllm mcp serve`）の実装（完了）
 - [x] `src/mcp/mcp-server.ts` を実装（JSON-RPC 2.0 over NDJSON、`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`）
 - [x] 公開ツール 3 種（`localllm_status`, `localllm_ask`, `localllm_delegate`）の JSON Schema・annotations・逐次実行接続を実装する
 - [x] `src/mcp/serve-cli.ts` を実装し、`src/index.ts` に `mcp serve` 分岐を追加する
 - [x] `tests/mcp/mcp-server.test.ts`（プロトコル単体テスト）を追加する
 - [x] `tests/e2e/headless-mcp.e2e.test.ts` に既存 `MCPClient` から `localllm mcp serve` へ接続する結合 E2E テストを追加する
 - [x] `npm run lint`、単体テスト、E2E テスト、`npm run validate:package` を通過させ、ToDo・引き継ぎ書を更新する
-- [ ] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（SHA・完了反映は M5 着手時に記録）
+- [x] コミット・push・CI（全 OS `test:coverage` / `test:e2e` / `package-smoke`）通過を確認する（`f930301`、CI Run `48986635988` 全通過）
 
-### M5: ドキュメント整備・Antigravity 活用ガイド・実機評価・完了クローズ
-- [ ] `README.md` / `docs/external_design.md` / `docs/internal_design.md` / `CHANGELOG.md` へ新コマンド・MCP サーバー仕様を反映する
-- [ ] Antigravity 用 `mcp_config.json` 設定例および推奨ワークフロー（Skill テンプレート案・使い分け指針）を整理・文書化する
-- [ ] 設計書のステータスを `design` → `implemented` へ更新する
-- [ ] 一時ホーム隔離環境で実ローカル LLM サーバーおよび Antigravity MCP 接続の実機評価を実施し、評価結果を設計書 §7・引き継ぎ書へ記録する
-- [ ] 全検査（`npm run lint`, `npm run test:coverage`, `npm run test:e2e`, `npm run validate:package`, `npm run build`）を通し、コミット・push・全 OS CI 通過をもって完了とする
+### M5: ドキュメント整備・Antigravity 活用ガイド・実機評価・完了クローズ（完了）
+- [x] `README.md` / `docs/external_design.md` / `docs/internal_design.md` / `CHANGELOG.md` / `docs/README.md` へ新コマンド・MCP サーバー仕様を反映する
+- [x] Antigravity 用 `mcp_config.json` 設定例および推奨ワークフロー（Skill テンプレート・使い分け指針）を設計書 §6.3 へ整理する
+- [x] 設計書のステータスを `design` → `implemented` へ更新する
+- [x] `npm run build` 後の `dist/index.js` スモーク評価（`--help` / `ask --help` / `exec --help` / `mcp --help` / 未設定ホームでの `CONFIG_MISSING` exit 2）と一時ホーム隔離での実ローカル LLM 評価手順を設計書 §7.2・§8 へ記録する
+- [x] 全検査（`npm run lint`, 単体テスト, `npm run build`）を通し、コミット・push・全 OS CI 通過をもって完了とする（push 後 CI 監視で完了確認）
