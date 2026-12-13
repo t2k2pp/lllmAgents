@@ -43,6 +43,9 @@ export const fileEditTool: ToolHandler = {
   },
   async execute(params: Record<string, unknown>, context): Promise<ToolResult> {
     const filePath = resolveWorkspacePath(context?.workspace ?? createSharedWorkspace(), params.file_path as string);
+    if (params.edits !== undefined) {
+      return executeBatchEdit(filePath, params);
+    }
     // 照合は LF に揃えて行い、 書き戻しでファイルの改行コードに戻す (docs/file-tools-line-endings.md)。
     // モデルには \r が見えないので、 CRLF のファイルでは複数行の old_string が一致しなかった
     // (2026-10-18 myppt: git checkout で CRLF 化した main.js への file_edit が連続失敗)
@@ -113,6 +116,142 @@ export const fileEditTool: ToolHandler = {
     };
   },
 };
+
+/**
+ * `edits` 配列を受け付ける file_edit の定義 (名前は同じ file_edit)。 ヘッドレスのワーカーにだけ見せる。
+ * 同じツール名のままにして、 権限・サンドボックス・worktree のパス書き換えなど既存の処理をそのまま通す。
+ * docs/headless-worker-efficiency-design.md §4.3
+ */
+export const fileEditToolWithBatch: ToolHandler = {
+  ...fileEditTool,
+  definition: {
+    type: "function",
+    function: {
+      name: "file_edit",
+      description:
+        "ファイル内の文字列を置換して部分編集する。old_string がファイル内で一意であることが前提。\n" +
+        "[複数か所] 同じファイルの複数か所を直すときは old_string/new_string の代わりに edits 配列で 1 回にまとめる。 " +
+        "前から順に適用し、 1 件でも当てはまらなければファイルは書き換えない (どれが失敗したかを返す)。\n" +
+        "[使うべきでない] ファイル全体の置換 → file_write。 Read していないファイル → 先に file_read。\n" +
+        "[よくある誤用] 空白・タブの違いで old_string が一致しない → file_read の表示をそのままコピー。 " +
+        "同じ文字列が複数箇所 → replace_all=true か前後を含めて一意化。",
+      parameters: {
+        type: "object",
+        properties: {
+          file_path: { type: "string", description: "編集するファイルの絶対パス" },
+          old_string: { type: "string", description: "置換する元のテキスト (1 か所だけ直すとき。ファイル内で一意)" },
+          new_string: { type: "string", description: "置換後のテキスト (1 か所だけ直すとき)" },
+          replace_all: { type: "boolean", description: "全ての出現箇所を置換する場合true（デフォルト: false）" },
+          edits: {
+            type: "array",
+            description: "複数か所をまとめて直すときの置換の並び (old_string/new_string とは同時に使わない)",
+            items: {
+              type: "object",
+              properties: {
+                old_string: { type: "string" },
+                new_string: { type: "string" },
+                replace_all: { type: "boolean" },
+              },
+              required: ["old_string", "new_string"],
+            },
+          },
+        },
+        required: ["file_path"],
+      },
+    },
+  },
+};
+
+interface BatchEditItem {
+  oldString: string;
+  newString: string;
+  replaceAll: boolean;
+}
+
+function parseBatchEdits(params: Record<string, unknown>): BatchEditItem[] | string {
+  if (params.old_string !== undefined || params.new_string !== undefined) {
+    return "edits と old_string/new_string は同時に指定できません。どちらか一方にしてください。";
+  }
+  const raw = params.edits;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return "edits は 1 件以上の配列で指定してください。";
+  }
+  const items: BatchEditItem[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const e = raw[i] as Record<string, unknown> | null;
+    if (!e || typeof e.old_string !== "string" || typeof e.new_string !== "string") {
+      return `edits[${i}] には文字列の old_string と new_string が必要です。`;
+    }
+    if (e.old_string === "") {
+      return `edits[${i}] の old_string が空です。`;
+    }
+    items.push({ oldString: toLF(e.old_string), newString: toLF(e.new_string), replaceAll: e.replace_all === true });
+  }
+  return items;
+}
+
+/** edits を前から順にメモリ上で適用し、 全件成功したときだけ書き込む。 */
+function executeBatchEdit(filePath: string, params: Record<string, unknown>): ToolResult {
+  const parsed = parseBatchEdits(params);
+  if (typeof parsed === "string") {
+    return { success: false, output: "", error: parsed };
+  }
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: "", error: `File not found: ${filePath}` };
+  }
+
+  const rawContent = fs.readFileSync(filePath, "utf-8");
+  const lineEnding = detectLineEnding(rawContent);
+  const original = toLF(rawContent);
+  let current = original;
+  const snippets: string[] = [];
+
+  for (let i = 0; i < parsed.length; i++) {
+    const { oldString, newString, replaceAll } = parsed[i];
+    const occurrences = current.split(oldString).length - 1;
+    const label = `edits[${i}] (${i + 1}/${parsed.length})`;
+    if (occurrences === 0) {
+      const lineCount = current.split("\n").length;
+      const preview = current.length > 1500 ? `${current.slice(0, 1500)}\n...(truncated)` : current;
+      return {
+        success: false,
+        output: `${label} の old_string が見つかりません (先行する edits を適用した後の内容で照合しています)。\nファイルの現在の内容 (${lineCount}行):\n${preview}`,
+        error: `${label}: old_string not found in file. ファイルは書き換えていません。 正しい文字列で edits 全体を再試行してください。`,
+      };
+    }
+    if (!replaceAll && occurrences > 1) {
+      return {
+        success: false,
+        output: formatDuplicateMatches(current, oldString),
+        error: `${label}: old_string found ${occurrences} times. Use replace_all=true or provide a more unique string. ファイルは書き換えていません。`,
+      };
+    }
+    const next = replaceAll ? current.split(oldString).join(newString) : current.replace(oldString, newString);
+    snippets.push(`--- ${label} ---\n${formatEditedSnippet(current, next, oldString, newString, replaceAll, 5)}`);
+    current = next;
+  }
+
+  fs.writeFileSync(filePath, applyLineEnding(current, lineEnding.eol), "utf-8");
+  const stat = fs.statSync(filePath);
+  const totalLines = current.split("\n").length;
+  const eolNote = describeLineEnding(lineEnding);
+  const output =
+    `[file_edit] applied ${parsed.length} edit(s) in ${filePath} | ${stat.size} bytes | ${totalLines} lines | mtime=${stat.mtime.toISOString()}` +
+    `${eolNote ? ` | ${eolNote}` : ""}\n\n` +
+    snippets.join("\n\n") +
+    "\n\n[ハーネス] 各編集箇所の前後は上記スニペットのとおりです。 同じファイルを直後に file_read で読み直す必要はありません。";
+  return {
+    success: true,
+    output,
+    userDisplay: {
+      type: "edit-diff",
+      filePath,
+      oldString: parsed.map((e) => e.oldString).join("\n…\n"),
+      newString: parsed.map((e) => e.newString).join("\n…\n"),
+      occurrences: parsed.length,
+    },
+  };
+}
 
 /**
  * P0-B: 編集箇所 ±20 行のスニペットを返す。 直後の file_read を不要にするため。

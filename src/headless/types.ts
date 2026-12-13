@@ -12,6 +12,8 @@ export type HeadlessErrorCode =
   | "RATE_LIMITED"
   | "TIMEOUT"
   | "VALIDATION_FAILED"
+  | "MAX_TURNS_REACHED"
+  | "VERIFY_FAILED"
   | "EXECUTION_ERROR";
 
 export interface HeadlessError {
@@ -31,6 +33,20 @@ export interface ValidationReport {
   checked: boolean;
   passed: boolean;
   reasons: string[];
+}
+
+/** ハーネスが実行した検証コマンドの結果 (docs/headless-worker-efficiency-design.md §4.2) */
+export interface VerificationReport {
+  command: string;
+  passed: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  /** 実行した回数 (失敗→修正→再実行で増える) */
+  attempts: number;
+  /** 全回の合計時間 */
+  durationMs: number;
+  /** 最後の実行の出力 (長ければ先頭と末尾だけ) */
+  output: string;
 }
 
 export interface HeadlessToolCallRecord {
@@ -79,6 +95,14 @@ export interface HeadlessExecOptions {
   signal?: AbortSignal;
   /** セッションログに残す呼び出し元 (`headless` = CLI の ask/exec, `mcp` = MCP サーバー経由)。 省略時は `headless`。 */
   surface?: string;
+  /** 完了時にハーネスが作業フォルダで実行する検証コマンド (edit / worktree のみ) */
+  verifyCommand?: string;
+  /** 検証コマンドのタイムアウト (既定 600 秒) */
+  verifyTimeoutMs?: number;
+  /** 最初の依頼に行番号付きで載せるファイル (`path` または `path:開始-終了`) */
+  contextFiles?: string[];
+  /** 前回の exec の sessionId。 保存した会話の続きとして実行する (read-only / edit のみ) */
+  resumeSessionId?: string;
 }
 
 export interface HeadlessStatusOptions {
@@ -113,6 +137,12 @@ export interface HeadlessExecResult {
   usage: HeadlessUsage | null;
   durationMs: number;
   error: HeadlessError | null;
+  /** 続き実行 (`--resume`) に使う ID。 会話を保存できなかったときは null */
+  sessionId?: string | null;
+  /** 続き実行のとき、 元の sessionId */
+  resumedFrom?: string;
+  /** `--verify-cmd` を指定したときの検証結果。 指定しなければ null */
+  verification?: VerificationReport | null;
 }
 
 export interface HeadlessModelSlotInfo {

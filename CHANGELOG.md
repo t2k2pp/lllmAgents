@@ -13,6 +13,11 @@
 
 ### 追加
 
+- ヘッドレスのワーカー（`localllm exec` / `localllm_delegate`）がターンとオーケストレーターのトークンを無駄にしないようにした（docs/headless-worker-efficiency-design.md。Antigravity からの実運用 39 回で失敗 25 回のうち 20 回がターン上限、止まると何も報告されずオーケストレーターが読み直して指示を書き直していた 2026-12-13 の対策）
+  - ターン上限に達したら、ツールなしの最終報告（済んだ変更・残り・最後のエラー・次の一手）を 1 回だけ求めて `answer` に入れ、`MAX_TURNS_REACHED` で返す。会話を `~/.localllm/headless-sessions/` に 7 日保存し、`--resume <sessionId>`（MCP: `resume_session_id`）で同じ会話の続きを実行できる（前回の送信の末尾に足すだけなので KV キャッシュが生きる）
+  - `--verify-cmd`（MCP: `verify_cmd`）: ワーカーが完了と答えたらハーネスが作業フォルダで検証コマンドを実行し、失敗なら出力（先頭と末尾）を渡して残りターンで直させる。結果は `verification`。直せないまま尽きたら `VERIFY_FAILED`
+  - `file_edit` に `edits` 配列: 同じファイルの複数か所を 1 回で直す（1 件でも当たらなければ書き換えない）。ツール名は `file_edit` のままで権限・サンドボックスの既存の確認を通る。`edits` の説明はヘッドレスのワーカーにだけ見せる
+  - `--context-file <path[:開始-終了]>`（MCP: `context_files`）: 指定ファイルを最初の依頼に `file_read` と同じ行番号形式で載せ、冒頭の探索ターンを省く（作業フォルダの外は拒否）
 - ヘッドレス実行（`localllm ask` / `localllm exec` / `localllm mcp serve`）も LLM I/O ログ `~/.localllm/logs/sessions/<sid>_headless.jsonl` に記録するようにした（今までは何も残らなかった）。各行に `surface`（`headless` / `mcp`）と作業フォルダ `cwd`、実行ごとの結末 `run_result` を残す
 - LLM I/O ログが単一ファイル上限（32 MiB）に達したとき、追記を止めずに続きのファイル `<sid>_<agent>.2.jsonl` … へ書くようにした（今までは上限以降が黙って捨てられ、長いセッションの後半が残らなかった）
 - **ヘッドレス実行 CLI (`localllm ask` / `localllm exec`) と Stdio MCP サーバー (`localllm mcp serve`)**: 対話 TUI を起動せずに外部オーケストレーター（Antigravity 等）やスクリプト・CI からローカル LLM をワーカー利用できる非対話実行基盤を追加（[docs/headless-and-mcp-server-design.md](docs/headless-and-mcp-server-design.md)）。

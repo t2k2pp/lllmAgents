@@ -329,3 +329,73 @@ describe("LocalllmMcpServer protocol & tools", () => {
     expect(resp2.result.structuredContent.answer).toBe("STREAM-OK");
   });
 });
+
+describe("localllm_delegate の効率化パラメータ (docs/headless-worker-efficiency-design.md)", () => {
+  it("verify_cmd / context_files / resume_session_id を受け付け、 続き実行では前回の mode / cwd を使う", async () => {
+    const workDir = makeTempDir();
+    fs.writeFileSync(path.join(workDir, "ctx.txt"), "CONTEXT-LINE\n", "utf-8");
+    const sessionStoreDir = makeTempDir();
+    const seen: ChatWithToolsParams[] = [];
+    const provider = makeProvider({
+      chatWithTools: async function* (params) {
+        seen.push({ ...params, messages: [...params.messages] });
+        yield { type: "text", text: `DONE-${seen.length}` };
+        yield { type: "done" };
+      },
+    });
+    const verifyCalls: string[] = [];
+    const server = new LocalllmMcpServer({
+      defaultCwd: makeTempDir(),
+      defaultMode: "read-only",
+      runnerDeps: {
+        ...makeRunnerDeps(provider),
+        sessionStoreDir,
+        runVerifyCommand: async (command: string) => {
+          verifyCalls.push(command);
+          return { exitCode: 0, timedOut: false, durationMs: 1, output: "ok" };
+        },
+      },
+    });
+    const call = async (id: number, args: Record<string, unknown>) => {
+      const resp = await server.handleRawLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "localllm_delegate", arguments: args },
+        }),
+      );
+      return resp?.result as {
+        isError: boolean;
+        structuredContent: { ok: boolean; mode: string; sessionId: string; verification: { passed: boolean } | null };
+      };
+    };
+
+    const first = await call(1, {
+      task: "do it",
+      mode: "edit",
+      cwd: workDir,
+      verify_cmd: "npm test",
+      context_files: ["ctx.txt"],
+    });
+    expect(first.isError).toBe(false);
+    expect(first.structuredContent.verification?.passed).toBe(true);
+    expect(verifyCalls).toEqual(["npm test"]);
+    expect(String(seen[0]?.messages[1]?.content)).toContain("CONTEXT-LINE");
+
+    const second = await call(2, { task: "more", resume_session_id: first.structuredContent.sessionId });
+    expect(second.isError).toBe(false);
+    expect(second.structuredContent.mode).toBe("edit");
+    expect(verifyCalls).toEqual(["npm test", "npm test"]);
+
+    const bad = await server.handleRawLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "localllm_delegate", arguments: { task: "x", context_files: "a.txt" } },
+      }),
+    );
+    expect(bad).toMatchObject({ error: { code: -32602 } });
+  });
+});
