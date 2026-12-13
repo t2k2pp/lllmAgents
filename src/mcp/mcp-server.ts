@@ -212,6 +212,27 @@ export class LocalllmMcpServer {
               minimum: 1,
               description: "Execution timeout in milliseconds (default: 600000).",
             },
+            verify_cmd: {
+              type: "string",
+              description:
+                "Command the harness runs in the working directory when the worker finishes (edit / worktree). On failure the output is given back to the worker, which keeps fixing with the remaining turns. Result is returned in `verification`.",
+            },
+            verify_timeout_ms: {
+              type: "integer",
+              minimum: 1,
+              description: "Timeout for verify_cmd in milliseconds (default: 600000).",
+            },
+            context_files: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "Files (`path` or `path:start-end`, inside cwd) preloaded into the first prompt with line numbers, so the worker does not spend turns reading them.",
+            },
+            resume_session_id: {
+              type: "string",
+              description:
+                "sessionId of a previous delegate result (read-only / edit). Continues that conversation; `task` becomes the additional instruction (may be empty). Use after MAX_TURNS_REACHED / VERIFY_FAILED.",
+            },
           },
           required: ["task"],
           additionalProperties: false,
@@ -349,6 +370,15 @@ export class LocalllmMcpServer {
         if (args.timeout_ms !== undefined && typeof args.timeout_ms !== "number") {
           return makeErrorResponse(rpcId, -32602, "Invalid params: 'timeout_ms' must be number");
         }
+        if (args.verify_timeout_ms !== undefined && typeof args.verify_timeout_ms !== "number") {
+          return makeErrorResponse(rpcId, -32602, "Invalid params: 'verify_timeout_ms' must be number");
+        }
+        if (
+          args.context_files !== undefined &&
+          (!Array.isArray(args.context_files) || !args.context_files.every((f) => typeof f === "string"))
+        ) {
+          return makeErrorResponse(rpcId, -32602, "Invalid params: 'context_files' must be string[]");
+        }
 
         const expected: ExpectedOutputSpec = {};
         let hasExpected = false;
@@ -369,8 +399,11 @@ export class LocalllmMcpServer {
           hasExpected = true;
         }
 
-        const mode = typeof args.mode === "string" ? (args.mode as HeadlessMode) : this.defaultMode;
-        const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : this.defaultCwd;
+        // 続き実行では mode / cwd を省けば前回の値を使う (サーバーの既定値で上書きしない)
+        const isResume = typeof args.resume_session_id === "string" && args.resume_session_id.trim() !== "";
+        const mode =
+          typeof args.mode === "string" ? (args.mode as HeadlessMode) : isResume ? undefined : this.defaultMode;
+        const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : isResume ? undefined : this.defaultCwd;
 
         const execResult = await runHeadlessExec(
           {
@@ -383,6 +416,14 @@ export class LocalllmMcpServer {
             ...(typeof args.system === "string" ? { system: args.system } : {}),
             ...(hasExpected ? { expected } : {}),
             ...(typeof args.timeout_ms === "number" ? { timeoutMs: args.timeout_ms } : {}),
+            ...(typeof args.verify_cmd === "string" && args.verify_cmd.trim()
+              ? { verifyCommand: args.verify_cmd }
+              : {}),
+            ...(typeof args.verify_timeout_ms === "number" ? { verifyTimeoutMs: args.verify_timeout_ms } : {}),
+            ...(Array.isArray(args.context_files) ? { contextFiles: args.context_files as string[] } : {}),
+            ...(typeof args.resume_session_id === "string" && args.resume_session_id.trim()
+              ? { resumeSessionId: args.resume_session_id.trim() }
+              : {}),
             surface: "mcp",
           },
           this.runnerDeps,

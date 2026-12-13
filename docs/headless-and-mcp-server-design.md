@@ -145,10 +145,17 @@ localllm exec [options]
       --expected-contains <regex>      検証: 期待ファイル内の必須パターン
       --expected-response-contains <regex>  検証: 最終回答内の必須パターン
       --expected-min-bytes <N>         検証: 期待ファイルの最小バイト数
+      --verify-cmd <command>           完了時にハーネスが作業フォルダで実行する検証コマンド (edit / worktree)。
+                                       失敗したら出力をワーカーへ渡し、残りターンで直させる
+      --verify-timeout <sec>           検証コマンドのタイムアウト秒数 (既定: 600)
+      --context-file <path[:a-b]>      最初の依頼に行番号付きで載せるファイル (複数指定可、作業フォルダ内のみ)
+      --resume <sessionId>             前回の exec の会話の続きとして実行 (read-only / edit)。-p は空でもよい
       --output-format <fmt>            text | json (既定: text)
       --timeout <sec>                  タイムアウト秒数 (既定: 600)
   -h, --help                           ヘルプ表示
 ```
+
+`--verify-cmd` / `--context-file` / `--resume`、ターン上限での最終報告（`MAX_TURNS_REACHED`）、`file_edit` の `edits` 配列の詳細は [headless-worker-efficiency-design.md](headless-worker-efficiency-design.md) を正とする。
 
 ### §5.3 終了コード規約
 
@@ -188,11 +195,15 @@ localllm exec [options]
     "cachedTokens": 800
   },
   "durationMs": 1850,
-  "error": null
+  "error": null,
+  "sessionId": "2026-12-14T01-02-03-abcd",
+  "verification": null
 }
 ```
 
-失敗時は `ok: false` となり、`error` に `{ "code": "MODEL_UNAVAILABLE" | "VALIDATION_FAILED" | "RATE_LIMITED" | "EXECUTION_ERROR" | "INVALID_ARGUMENT" | "TIMEOUT", "message": "...", "recovery": "..." }` を格納する。
+`sessionId`（続き実行用。保存できなければ `null`）、`resumedFrom`（続き実行のときだけ）、`verification`（`--verify-cmd` 指定時の `{ command, passed, exitCode, timedOut, attempts, durationMs, output }`、未指定なら `null`）は [headless-worker-efficiency-design.md](headless-worker-efficiency-design.md) §5 で追加した項目（`schemaVersion` は 1 のまま）。
+
+失敗時は `ok: false` となり、`error` に `{ "code": "MODEL_UNAVAILABLE" | "VALIDATION_FAILED" | "MAX_TURNS_REACHED" | "VERIFY_FAILED" | "RATE_LIMITED" | "EXECUTION_ERROR" | "INVALID_ARGUMENT" | "TIMEOUT", "message": "...", "recovery": "..." }` を格納する。`MAX_TURNS_REACHED` のときも `answer` にはワーカーの最終報告（済んだ変更・残り・最後のエラー・次の一手）が入る。
 
 ---
 
@@ -245,6 +256,9 @@ localllm mcp serve [options]
      - `expected_response_contains` (string, optional)
      - `expected_min_bytes` (integer, optional)
      - `timeout_ms` (integer, optional)
+     - `verify_cmd` (string, optional) / `verify_timeout_ms` (integer, optional): ハーネスによる検証コマンド
+     - `context_files` (string[], optional): 事前読込するファイル（`path` または `path:開始-終了`）
+     - `resume_session_id` (string, optional): 前回結果の `sessionId`。続き実行では `mode` / `cwd` を省くと前回の値を使う
    - 出力: `HeadlessExecResult` の構造化 JSON（`content: [{ type: "text", text }]` + `structuredContent`）。validation 失敗や実行失敗時は `isError: true`。
 
 ### §6.3 Antigravity 連携設定例とオーケストレーション規約
@@ -292,6 +306,8 @@ description: Delegate bounded, well-specified tasks or standalone summarization 
    - Read-only code/log inspection (`mode: "read-only"`).
    - Bounded edits (`mode: "edit"` or `mode: "worktree"`) **only** when expected output can be verified (`expected_file_path` / `expected_file_contains` / `expected_response_contains`).
 5. **Failure Ownership**: If validation fails or the local model reaches `max_turns` / `RATE_LIMITED`, inspect the returned diff/error and take over on the orchestrator rather than looping retries blindly.
+6. **Let the harness verify**: Pass `verify_cmd` (e.g. the test command) and trust `verification.passed`; do not re-run the same tests yourself. Pass the files the worker must touch via `context_files` instead of pasting their content into `task`.
+7. **Resume instead of rewriting**: On `MAX_TURNS_REACHED` / `VERIFY_FAILED`, read `answer` (the worker's final report) and `verification.output`; if the remaining work is sound, call again with `resume_session_id` rather than writing a new fix prompt.
 ```
 
 ---

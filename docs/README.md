@@ -148,6 +148,7 @@ Status の記載が無いものは `implemented`。
 | [unity-integration.md](unity-integration.md) | | Unity 連携 (`localllm unity setup / doctor`) |
 | [unity-production-recovery.md](unity-production-recovery.md) | | Unity 制作支援とコンテキストの復旧 |
 | [headless-and-mcp-server-design.md](headless-and-mcp-server-design.md) | implemented | ヘッドレス CLI (`localllm ask` / `exec`) と Stdio MCP サーバー (`localllm mcp serve`) の設計・評価 ([ToDo](todo-headless-and-mcp-server.md) / [引き継ぎ](handover-headless-and-mcp-server.md)) |
+| [headless-worker-efficiency-design.md](headless-worker-efficiency-design.md) | implemented | ヘッドレスワーカーの効率化: ターン上限の最終報告と `--resume`・ハーネス検証 `--verify-cmd`・`file_edit` の `edits` 配列・事前読込 `--context-file` ([ToDo](todo-headless-worker-efficiency.md)) |
 
 ## 構想・計画 (未実装)
 

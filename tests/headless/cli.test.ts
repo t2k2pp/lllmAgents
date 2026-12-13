@@ -397,3 +397,48 @@ describe("runHeadlessCli", () => {
     expect(invalidCode).toBe(2);
   });
 });
+
+describe("headless exec の効率化オプション (docs/headless-worker-efficiency-design.md)", () => {
+  it("--verify-cmd / --verify-timeout / --context-file (複数) / --resume を解釈する", () => {
+    const parsed = parseExecArgs([
+      "--mode",
+      "edit",
+      "--verify-cmd",
+      "cargo test -p core",
+      "--verify-timeout=90",
+      "--context-file",
+      "src/a.rs",
+      "--context-file=src/b.rs:10-20",
+      "--resume",
+      "2026-12-14T01-02-03-abcd",
+    ]);
+    expect(parsed).toMatchObject({
+      ok: true,
+      help: false,
+      options: {
+        mode: "edit",
+        verifyCommand: "cargo test -p core",
+        verifyTimeoutMs: 90_000,
+        contextFiles: ["src/a.rs", "src/b.rs:10-20"],
+        resumeSessionId: "2026-12-14T01-02-03-abcd",
+      },
+    });
+    expect(parseExecArgs(["--verify-cmd", "  "]).ok).toBe(false);
+    expect(parseExecArgs(["--verify-timeout", "0"]).ok).toBe(false);
+    expect(EXEC_HELP_TEXT).toContain("--verify-cmd");
+    expect(EXEC_HELP_TEXT).toContain("--resume");
+  });
+
+  it("--resume なら空の依頼でも引数エラーにせず実行へ進む (保存がなければ INVALID_ARGUMENT)", async () => {
+    const out: string[] = [];
+    const code = await runHeadlessCli("exec", ["--resume", "missing-id", "--output-format", "json"], {
+      isStdinTTY: true,
+      writeStdout: (c) => out.push(c),
+      writeStderr: () => {},
+    });
+    expect(code).toBe(2);
+    const json = JSON.parse(out.join("")) as { error: { code: string; message: string } };
+    expect(json.error.code).toBe("INVALID_ARGUMENT");
+    expect(json.error.message).toContain("見つかりません");
+  });
+});

@@ -200,6 +200,17 @@ export interface LLMRunResultLog extends LogContext {
   errorCode?: string;
   errorMessage?: string;
   answer?: string;
+  /** ヘッドレス exec: 続き実行 (`--resume`) に使う ID と、 続き実行のときの元の ID */
+  sessionId?: string;
+  resumedFrom?: string;
+  /** ヘッドレス exec: ハーネスが実行した検証コマンドの結果 (出力は残さない) */
+  verification?: {
+    command: string;
+    passed: boolean;
+    exitCode: number | null;
+    timedOut: boolean;
+    attempts: number;
+  };
 }
 
 /** logRequest() の返り値。 前方一致が保たれたかを呼び出し側が判定するのに使う。 */

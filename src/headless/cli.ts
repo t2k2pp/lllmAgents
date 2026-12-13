@@ -78,6 +78,11 @@ Options:
       --expected-contains <regex>      Required regex inside expected file
       --expected-response-contains <regex>  Required regex in final answer
       --expected-min-bytes <N>         Minimum byte size for expected file
+      --verify-cmd <command>           Command the harness runs when the worker finishes (edit / worktree).
+                                       On failure its output is given back to the worker (uses remaining turns)
+      --verify-timeout <sec>           Timeout for --verify-cmd in seconds (default: 600)
+      --context-file <path[:a-b]>      Preload a file (or line range) into the first prompt (repeatable)
+      --resume <sessionId>             Continue a previous exec conversation (read-only / edit)
       --output-format <fmt>            text | json (default: text)
       --timeout <sec>                  Timeout in seconds (default: 600)
   -h, --help                           Show this help and exit
@@ -330,6 +335,41 @@ export function parseExecArgs(args: string[]): ParsedExecArgs {
       continue;
     }
 
+    if (arg === "--verify-cmd" || arg.startsWith("--verify-cmd=")) {
+      const val = readFlagValue(args, i, "--verify-cmd");
+      if ("error" in val) return { ok: false, error: val.error, outputFormat: detectedFormat };
+      if (!val.value.trim()) return { ok: false, error: "--verify-cmd が空です。", outputFormat: detectedFormat };
+      options.verifyCommand = val.value;
+      i = val.nextIndex;
+      continue;
+    }
+
+    if (arg === "--verify-timeout" || arg.startsWith("--verify-timeout=")) {
+      const val = readFlagValue(args, i, "--verify-timeout");
+      if ("error" in val) return { ok: false, error: val.error, outputFormat: detectedFormat };
+      const parsed = parsePositiveSecondsToMs(val.value, "--verify-timeout");
+      if (typeof parsed === "string") return { ok: false, error: parsed, outputFormat: detectedFormat };
+      options.verifyTimeoutMs = parsed;
+      i = val.nextIndex;
+      continue;
+    }
+
+    if (arg === "--context-file" || arg.startsWith("--context-file=")) {
+      const val = readFlagValue(args, i, "--context-file");
+      if ("error" in val) return { ok: false, error: val.error, outputFormat: detectedFormat };
+      options.contextFiles = [...(options.contextFiles ?? []), val.value];
+      i = val.nextIndex;
+      continue;
+    }
+
+    if (arg === "--resume" || arg.startsWith("--resume=")) {
+      const val = readFlagValue(args, i, "--resume");
+      if ("error" in val) return { ok: false, error: val.error, outputFormat: detectedFormat };
+      options.resumeSessionId = val.value.trim();
+      i = val.nextIndex;
+      continue;
+    }
+
     if (arg === "--output-format" || arg.startsWith("--output-format=")) {
       const val = readFlagValue(args, i, "--output-format");
       if ("error" in val) return { ok: false, error: val.error, outputFormat: detectedFormat };
@@ -439,6 +479,10 @@ function writeCliResult(
     return;
   }
   const err = result.error;
+  if (result.answer) {
+    // ターン上限の最終報告など、 失敗でも本文があれば出す
+    writeRawStdout(result.answer.endsWith("\n") ? result.answer : `${result.answer}\n`);
+  }
   writeStderr(`Error [${err?.code ?? "EXECUTION_ERROR"}]: ${err?.message ?? "Unknown error"}\n`);
   if (err?.recovery) {
     writeStderr(`Recovery: ${err.recovery}\n`);
@@ -478,7 +522,9 @@ export async function runHeadlessCli(command: "ask" | "exec", args: string[], io
     promptOrTask = await readStdin();
   }
 
-  if (!promptOrTask?.trim()) {
+  const isResume =
+    command === "exec" && Boolean((parsed as Extract<ParsedExecArgs, { help: false }>).options.resumeSessionId);
+  if (!promptOrTask?.trim() && !isResume) {
     const msg =
       command === "ask"
         ? "プロンプトが空です (-p / --prompt または標準入力を指定してください)。"
@@ -498,14 +544,14 @@ export async function runHeadlessCli(command: "ask" | "exec", args: string[], io
           ? await runHeadlessAsk(
               {
                 ...(parsed as Extract<ParsedAskArgs, { help: false }>).options,
-                prompt: promptOrTask,
+                prompt: promptOrTask ?? "",
               },
               io.runnerDeps,
             )
           : await runHeadlessExec(
               {
                 ...(parsed as Extract<ParsedExecArgs, { help: false }>).options,
-                task: promptOrTask,
+                task: promptOrTask ?? "",
               },
               io.runnerDeps,
             );
