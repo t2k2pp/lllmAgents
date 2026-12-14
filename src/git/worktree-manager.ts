@@ -209,17 +209,13 @@ export class WorktreeManager {
           "通常fileへ変更するか、隔離worktreeから手動で移植してください。worktreeは保持します。",
       );
     }
-    const diff = this.collectDiff(record);
+    // 安全確認 (safeArgs) はこの操作の冒頭で 1 回だけ行い、 差分の取得でも使い回す。
+    // 差分の本文と未追跡ファイルの一覧も、 回収用にもう一度 git を起動せずに同じ結果を使う
+    const diff = this.collectDiffDetail(record.worktreePath, record.baseCommit, safeArgs);
     if (!diff.text.trim()) throw new Error(`Agent ${agentId} の回収可能な差分がありません。`);
-    const trackedPatch = runGitSync(
-      this.git,
-      [...safeArgs, "diff", "--no-ext-diff", "--no-textconv", "--binary", record.baseCommit, "--"],
-      record.worktreePath,
-    );
+    const trackedPatch = diff.trackedPatch;
     const patchInput = trackedPatch.trim() ? `${trackedPatch.trimEnd()}\n` : "";
-    const untracked = readNulList(
-      runGitSync(this.git, [...safeArgs, "ls-files", "--others", "--exclude-standard", "-z"], record.worktreePath),
-    );
+    const untracked = diff.untracked;
     for (const relativePath of untracked) {
       const source = safeResolvePath(path.join(record.worktreePath, relativePath));
       const destination = safeResolvePath(path.join(this.repoRoot, relativePath));
@@ -269,7 +265,7 @@ export class WorktreeManager {
       }
       throw error;
     }
-    const applied = this.collectDiffFromBase(this.repoRoot, record.baseCommit);
+    const applied = this.collectDiffDetail(this.repoRoot, record.baseCommit, safeArgs);
     const sourceSignature = this.filesystemSignature(record.worktreePath, diff.changedFiles);
     const appliedSignature = this.filesystemSignature(this.repoRoot, applied.changedFiles);
     if (sourceSignature !== appliedSignature) {
@@ -325,7 +321,19 @@ export class WorktreeManager {
   }
 
   private collectDiffFromBase(cwd: string, baseCommit: string): WorkingTreeDiff {
-    const safeArgs = this.safeCheckoutConfig();
+    const { text, changedFiles } = this.collectDiffDetail(cwd, baseCommit, this.safeCheckoutConfig());
+    return { text, changedFiles };
+  }
+
+  /**
+   * 差分を集める。 safeArgs は呼び出し側の操作で確認済みのものを受け取る (1 操作の中で安全確認を繰り返さない)。
+   * 回収 (apply) が同じ git 出力を使えるよう、 追跡ファイルの patch と未追跡ファイルの一覧も返す。
+   */
+  private collectDiffDetail(
+    cwd: string,
+    baseCommit: string,
+    safeArgs: string[],
+  ): WorkingTreeDiff & { trackedPatch: string; untracked: string[] } {
     const tracked = runGitSync(
       this.git,
       [...safeArgs, "diff", "--no-ext-diff", "--no-textconv", "--binary", baseCommit, "--"],
@@ -358,6 +366,8 @@ export class WorktreeManager {
         .join("\n")
         .trimEnd(),
       changedFiles: [...new Set([...trackedNames, ...untracked])].sort((a, b) => a.localeCompare(b)),
+      trackedPatch: tracked,
+      untracked,
     };
   }
 
