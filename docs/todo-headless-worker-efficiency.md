@@ -1,7 +1,7 @@
 # ToDo: ヘッドレスワーカーの効率化
 
 > **作成日**: 2026-12-14
-> **ステータス**: `in-progress`
+> **ステータス**: `completed`
 > **設計書**: [headless-worker-efficiency-design.md](headless-worker-efficiency-design.md)
 
 ---
@@ -42,4 +42,4 @@
 - [x] `--system-file`（PowerShell 5.1 の引用符・コマンドライン長の問題を避ける）
 - [x] Skill の正本を `integrations/orchestrator-skills/` に置き、`npm run install:orchestrator-skill` で Gemini・Claude Code へ配る
 - [x] スクリプト: CLI のパスを配布時に埋め込み (`LOCALLLM_CLI` で上書き可)、PowerShell 5.1 の引用符エスケープ、時間上限は指定時だけ、system はファイルで渡す
-- [ ] コミット・push
+- [x] コミット・push（`a5c71be`）
