@@ -125,7 +125,7 @@ localllm ask [options]
       --max-tokens <N>          最大生成トークン数
       --no-thinking             思考出力を抑制 (disableThinking: true)
       --output-format <fmt>     text | json (既定: text)
-      --timeout <sec>           タイムアウト秒数 (既定: 300)
+      --timeout <sec>           時間上限の秒数 (既定: なし)
   -h, --help                    ヘルプ表示
 ```
 
@@ -147,11 +147,15 @@ localllm exec [options]
       --expected-min-bytes <N>         検証: 期待ファイルの最小バイト数
       --verify-cmd <command>           完了時にハーネスが作業フォルダで実行する検証コマンド (edit / worktree)。
                                        失敗したら出力をワーカーへ渡し、残りターンで直させる
-      --verify-timeout <sec>           検証コマンドのタイムアウト秒数 (既定: 600)
-      --context-file <path[:a-b]>      最初の依頼に行番号付きで載せるファイル (複数指定可、作業フォルダ内のみ)
+      --verify-timeout <sec>           検証コマンド 1 回の上限秒数 (既定: 1800)
+      --context-file <path[:a-b]|path#見出し>
+                                       最初の依頼に行番号付きで載せるファイル・行範囲・Markdown の節
+                                       (複数指定可、作業フォルダ内のみ。ファイルの外を指す行範囲は拒否)
       --resume <sessionId>             前回の exec の会話の続きとして実行 (read-only / edit)。-p は空でもよい
+      --system-file <path>             追加の system 指示をファイルから読む (--system と同時指定不可)
       --output-format <fmt>            text | json (既定: text)
-      --timeout <sec>                  タイムアウト秒数 (既定: 600)
+      --timeout <sec>                  時間上限の秒数 (既定: なし。ローカル LLM の遅さで打ち切らない。
+                                       固まりは通信層が検出。ハーネスの検証時間は数えない)
   -h, --help                           ヘルプ表示
 ```
 

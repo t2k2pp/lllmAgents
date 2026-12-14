@@ -6,6 +6,7 @@
 
 ### 変更
 
+- ヘッドレスの `ask` / `exec`（MCP の `localllm_ask` / `localllm_delegate` も）の全体の時間上限を既定でなくした（以前は 300 秒 / 600 秒）。ローカル LLM は遅いのが普通で、遅いことを理由に打ち切らない。固まったサーバーは通信層（最初の応答まで 2 時間・無通信 60 分）が検出する。`--timeout` を明示したときだけ上限をかけ、ハーネスの検証時間は数えず、打ち切ったら最終報告を 1 回求める。検証コマンド 1 回の既定の上限は 1800 秒（docs/headless-worker-efficiency-design.md §4.5）
 - コンテキストの予約 R を枠に比例させ、上限・下限で挟むようにした（ティアの値は上限。131K・T2 で 67,584 → 37,355）。出力の見込みは直近の実際の出力の最大 × 1.5
 - 予約 R に届かないだけでは止めず、本体の出力上限を空きに合わせて縮めて続ける。止めるのは整理しても最低限の予約（最低の出力 4,096 + ツール結果 + 余白）が入らないときだけ（docs/context-reduction-redesign.md §4.2）
 - MCP ツールの権限: `mcp-servers.json` の `permissionLevel` が効くようにした（今まで読まれていなかった）。値は `ask`・`auto`・`autorun`（自律実行モードの間だけ自動許可）。ツールごとの上書き `tools` と、中身を見る `inspect` を足し、ツールの注釈（`readOnlyHint`・`destructiveHint`）も使う（docs/mcp-tool-permission-design.md）
@@ -13,6 +14,8 @@
 
 ### 追加
 
+- オーケストレーター向けスキル `localllm-worker` の正本を `integrations/orchestrator-skills/` に置いた。`npm run install:orchestrator-skill` で Antigravity（`~/.gemini/config/skills`）と Claude Code（`~/.claude/skills`）へ配る。任せる/自分でやるの目安、検証・事前読込・続き実行の使い方、失敗時の扱いを書いたもの
+- ヘッドレス exec の実運用の振り返り（docs/headless-worker-efficiency-design.md §9）: `--context-file` で `path#見出し`（Markdown の節）を指定できる。ファイルの外を指す行範囲は空のまま渡さず `INVALID_ARGUMENT` にする。ワーカーが検証コマンドと同じ確認を bash で回そうとしたら、実行せずにハーネスの検証そのものを返す（通過後に変更がなければ最終応答で再検証しない）。ターン上限でも検証が通っていればメッセージに書く。`--system-file` で system をファイルから渡せる
 - ヘッドレスのワーカー（`localllm exec` / `localllm_delegate`）がターンとオーケストレーターのトークンを無駄にしないようにした（docs/headless-worker-efficiency-design.md。Antigravity からの実運用 39 回で失敗 25 回のうち 20 回がターン上限、止まると何も報告されずオーケストレーターが読み直して指示を書き直していた 2026-12-13 の対策）
   - ターン上限に達したら、ツールなしの最終報告（済んだ変更・残り・最後のエラー・次の一手）を 1 回だけ求めて `answer` に入れ、`MAX_TURNS_REACHED` で返す。会話を `~/.localllm/headless-sessions/` に 7 日保存し、`--resume <sessionId>`（MCP: `resume_session_id`）で同じ会話の続きを実行できる（前回の送信の末尾に足すだけなので KV キャッシュが生きる）
   - `--verify-cmd`（MCP: `verify_cmd`）: ワーカーが完了と答えたらハーネスが作業フォルダで検証コマンドを実行し、失敗なら出力（先頭と末尾）を渡して残りターンで直させる。結果は `verification`。直せないまま尽きたら `VERIFY_FAILED`

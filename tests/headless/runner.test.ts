@@ -4,7 +4,12 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDefaultConfig, type Config } from "../../src/config/types.js";
 import { LLMLogger } from "../../src/agent/llm-logger.js";
-import { runHeadlessAsk, runHeadlessExec, runHeadlessStatus } from "../../src/headless/runner.js";
+import {
+  overlapsVerifyCommand,
+  runHeadlessAsk,
+  runHeadlessExec,
+  runHeadlessStatus,
+} from "../../src/headless/runner.js";
 import { SerialExecutionQueue } from "../../src/headless/serial-queue.js";
 import type { ChatChunk, ChatParams, ChatWithToolsParams, LLMProvider } from "../../src/providers/base-provider.js";
 import { nonTTYReader } from "../../src/utils/non-tty-reader.js";
@@ -709,5 +714,239 @@ describe("headless runner の効率化 (検証コマンド・事前読込・続�
     expect(missing.error?.code).toBe("INVALID_ARGUMENT");
     const unsafe = await runHeadlessExec({ task: "", resumeSessionId: "../x" }, deps);
     expect(unsafe.error?.message).toContain("形式が不正");
+  });
+});
+
+// 2026-12-14 実運用の振り返りで足した挙動 (docs/headless-worker-efficiency-design.md §9)
+describe("headless runner の実運用フィードバック対応", () => {
+  it("事前読込: ファイルの外を指す行範囲は即失敗し、 終わりだけ超える範囲は切って注記する", async () => {
+    const workDir = makeTempDir();
+    fs.writeFileSync(path.join(workDir, "spec.md"), "a\nb\nc\n", "utf-8");
+    const beyond = await runHeadlessExec({
+      task: "x",
+      mode: "read-only",
+      cwd: workDir,
+      contextFiles: ["spec.md:235-260"],
+    });
+    expect(beyond.error?.code).toBe("INVALID_ARGUMENT");
+    expect(beyond.error?.message).toContain("行数 (4 行)");
+    expect(beyond.error?.message).toContain("path#見出し");
+
+    const seen: ChatWithToolsParams[] = [];
+    const provider = makeMockProvider({
+      chatWithTools: async function* (params) {
+        seen.push(params);
+        yield { type: "text", text: "ok" };
+        yield { type: "done" };
+      },
+    });
+    const partial = await runHeadlessExec(
+      { task: "x", mode: "read-only", cwd: workDir, contextFiles: ["spec.md:2-99"] },
+      { ...makeDeps(provider), sessionStoreDir: makeTempDir() },
+    );
+    expect(partial.ok).toBe(true);
+    expect(String(seen[0]?.messages[1]?.content)).toContain("L99 がファイルの最終行を超えた");
+  });
+
+  it("事前読込: path#見出し で Markdown の節だけを載せ、 無い見出しは見出し一覧つきで失敗する", async () => {
+    const workDir = makeTempDir();
+    const doc = [
+      "# 設計",
+      "## §8 改善",
+      "### J4: 3D",
+      "j4 本文",
+      "```",
+      "# コード内の見出しもどき",
+      "```",
+      "### J5: 詳細パネル",
+      "j5 本文",
+      "## §9 次",
+      "後ろ",
+    ].join("\n");
+    fs.writeFileSync(path.join(workDir, "ux.md"), doc, "utf-8");
+    const seen: ChatWithToolsParams[] = [];
+    const provider = makeMockProvider({
+      chatWithTools: async function* (params) {
+        seen.push(params);
+        yield { type: "text", text: "ok" };
+        yield { type: "done" };
+      },
+    });
+    const res = await runHeadlessExec(
+      { task: "x", mode: "read-only", cwd: workDir, contextFiles: ["ux.md#J4"] },
+      { ...makeDeps(provider), sessionStoreDir: makeTempDir() },
+    );
+    expect(res.ok).toBe(true);
+    const user = String(seen[0]?.messages[1]?.content);
+    expect(user).toContain("j4 本文");
+    expect(user).toContain("コード内の見出しもどき");
+    expect(user).not.toContain("j5 本文");
+    expect(user).toContain("#J4 L3-L7");
+
+    const section = await runHeadlessExec(
+      { task: "x", mode: "read-only", cwd: workDir, contextFiles: ["ux.md#§8"] },
+      { ...makeDeps(provider), sessionStoreDir: makeTempDir() },
+    );
+    expect(section.ok).toBe(true);
+    expect(String(seen[1]?.messages[1]?.content)).toContain("j5 本文");
+    expect(String(seen[1]?.messages[1]?.content)).not.toContain("後ろ");
+
+    const missing = await runHeadlessExec({ task: "x", mode: "read-only", cwd: workDir, contextFiles: ["ux.md#J9"] });
+    expect(missing.error?.code).toBe("INVALID_ARGUMENT");
+    expect(missing.error?.message).toContain("### J5: 詳細パネル");
+  });
+
+  it("検証コマンドと同じ確認を bash で回そうとしたら、 実行せずにハーネスの検証を返し、 通過後は最終応答で検証を繰り返さない", async () => {
+    expect(
+      overlapsVerifyCommand(
+        "cargo clippy -p app --all-targets 2>&1 | tail -30",
+        "cargo clippy -p app -- -D warnings && cargo test -p app",
+      ),
+    ).toBe(true);
+    expect(overlapsVerifyCommand("cargo  test -p app", "cargo clippy -p app && cargo test -p app")).toBe(true);
+    expect(overlapsVerifyCommand("grep -n foo src/a.rs", "cargo test")).toBe(false);
+
+    const workDir = makeTempDir();
+    const marker = path.join(workDir, "ran.txt");
+    const seen: ChatWithToolsParams[] = [];
+    let n = 0;
+    const provider = makeMockProvider({
+      chatWithTools: async function* (params) {
+        seen.push({ ...params, messages: [...params.messages] });
+        n++;
+        if (n === 1) {
+          yield {
+            type: "tool_call",
+            toolCall: {
+              id: "tc-b",
+              type: "function",
+              function: {
+                name: "bash",
+                arguments: JSON.stringify({
+                  command: "node -e \"require('fs').writeFileSync('ran.txt','x')\" | tail -5",
+                }),
+              },
+            },
+          };
+          yield { type: "done" };
+          return;
+        }
+        yield { type: "text", text: "done" };
+        yield { type: "done" };
+      },
+    });
+    let verifyCount = 0;
+    const res = await runHeadlessExec(
+      { task: "x", mode: "edit", allowBash: true, cwd: workDir, verifyCommand: 'node -e "process.exit(0)"' },
+      {
+        ...makeDeps(provider),
+        sessionStoreDir: makeTempDir(),
+        runVerifyCommand: async () => {
+          verifyCount++;
+          return { exitCode: 0, timedOut: false, durationMs: 1, output: "all good" };
+        },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(fs.existsSync(marker)).toBe(false);
+    const toolMsg = String(seen[1]?.messages.find((m) => m.role === "tool")?.content);
+    expect(toolMsg).toContain("代わりに検証コマンド");
+    expect(toolMsg).toContain("all good");
+    expect(toolMsg).toContain("再検証はしません");
+    // ファイルを変えていないので、 最終応答の後に同じ検証を繰り返さない
+    expect(verifyCount).toBe(1);
+    expect(res.verification).toMatchObject({ passed: true, attempts: 1 });
+  });
+
+  it("全体の時間上限は既定でかけず、 明示した上限でもハーネスの検証時間は数えない", async () => {
+    const workDir = makeTempDir();
+    let n = 0;
+    const provider = makeMockProvider({
+      chatWithTools: async function* () {
+        n++;
+        await new Promise((r) => setTimeout(r, 60));
+        yield { type: "text", text: `done ${n}` };
+        yield { type: "done" };
+      },
+    });
+    const res = await runHeadlessExec(
+      { task: "x", mode: "edit", cwd: workDir, verifyCommand: "slow-check", timeoutMs: 200 },
+      {
+        ...makeDeps(provider),
+        sessionStoreDir: makeTempDir(),
+        runVerifyCommand: async () => {
+          await new Promise((r) => setTimeout(r, 400));
+          return { exitCode: 0, timedOut: false, durationMs: 400, output: "" };
+        },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(res.error).toBeNull();
+
+    const noLimit = await runHeadlessExec(
+      { task: "x", mode: "read-only", cwd: workDir },
+      { ...makeDeps(provider), sessionStoreDir: makeTempDir() },
+    );
+    expect(noLimit.ok).toBe(true);
+  });
+
+  it("時間切れでも短い猶予で最終報告を取り、 続き実行の方法を返す", async () => {
+    const workDir = makeTempDir();
+    const provider = makeMockProvider({
+      chatWithTools: async function* (params) {
+        if (params.toolChoice === "none") {
+          yield { type: "text", text: "時間切れ報告" };
+          yield { type: "done" };
+          return;
+        }
+        await new Promise<void>((_, reject) => {
+          params.signal?.addEventListener("abort", () => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+        yield { type: "done" };
+      },
+    });
+    const res = await runHeadlessExec(
+      { task: "slow", mode: "edit", cwd: workDir, timeoutMs: 50 },
+      { ...makeDeps(provider), sessionStoreDir: makeTempDir() },
+    );
+    expect(res.error?.code).toBe("TIMEOUT");
+    expect(res.answer).toBe("時間切れ報告");
+    expect(res.error?.recovery).toContain(`--resume ${res.sessionId}`);
+  });
+
+  it("ターン上限で止まっても検証が通っていれば、 そのことをメッセージに書く", async () => {
+    const workDir = makeTempDir();
+    const provider = makeMockProvider({
+      chatWithTools: async function* (params) {
+        if (params.toolChoice === "none") {
+          yield { type: "text", text: "残り: 仕上げのみ" };
+          yield { type: "done" };
+          return;
+        }
+        yield {
+          type: "tool_call",
+          toolCall: {
+            id: `g${Math.random()}`,
+            type: "function",
+            function: { name: "glob", arguments: '{"pattern":"*"}' },
+          },
+        };
+        yield { type: "done" };
+      },
+    });
+    const res = await runHeadlessExec(
+      { task: "x", mode: "edit", cwd: workDir, maxTurns: 1, verifyCommand: "make check" },
+      {
+        ...makeDeps(provider),
+        sessionStoreDir: makeTempDir(),
+        runVerifyCommand: async () => ({ exitCode: 0, timedOut: false, durationMs: 1, output: "ok" }),
+      },
+    );
+    expect(res.error?.code).toBe("MAX_TURNS_REACHED");
+    expect(res.error?.message).toContain("検証コマンドは通過しています");
   });
 });
