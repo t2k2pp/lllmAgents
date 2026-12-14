@@ -47,12 +47,14 @@ import type {
 } from "./types.js";
 import { runVerifyCommand, type VerifyCommandRunner } from "./verify-command.js";
 
-const DEFAULT_ASK_TIMEOUT_MS = 300_000;
-const DEFAULT_EXEC_TIMEOUT_MS = 600_000;
+// ask / exec の全体の時間上限は既定でかけない。 ローカル LLM は遅いのが普通で、 遅いことを理由に作業を打ち切らない
+// (固まった接続は通信層 src/utils/http-client.ts の接続 2 時間・無通信 60 分で検出する)。
+// 上限は呼び出し側が timeoutMs を明示したときだけ。 docs/headless-worker-efficiency-design.md §4.5
 const DEFAULT_MAX_TURNS = 15;
 const MAX_ALLOWED_TURNS = 30;
 const MAX_DIFF_CHARS = 65_536;
-const DEFAULT_VERIFY_TIMEOUT_MS = 600_000;
+// 検証 1 回の上限。 固まったテストからの保護で、 遅いビルド (初回の cargo build など) を打ち切るためのものではない
+const DEFAULT_VERIFY_TIMEOUT_MS = 1_800_000;
 const DEFAULT_RESUME_TASK = "前回の続きから作業を完了してください。";
 
 export interface WorktreeManagerLike {
@@ -174,11 +176,14 @@ function accumulateUsage(acc: HeadlessUsage | null, next?: TokenUsage): Headless
 }
 
 function createCombinedAbort(
-  timeoutMs: number,
+  timeoutMs: number | undefined,
   externalSignal?: AbortSignal,
 ): {
   signal: AbortSignal;
   isTimedOut: () => boolean;
+  /** 時間上限の計測を止める (ハーネスの検証中など、 ワーカーの作業ではない時間を数えない) */
+  pause: () => void;
+  resume: () => void;
   cleanup: () => void;
 } {
   const controller = new AbortController();
@@ -196,16 +201,36 @@ function createCombinedAbort(
     }
   }
 
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error(`Timeout after ${timeoutMs}ms`));
-  }, timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let remaining = timeoutMs ?? 0;
+  let runningSince = 0;
+  const start = (): void => {
+    if (timeoutMs === undefined || timer || timedOut) return;
+    runningSince = Date.now();
+    timer = setTimeout(
+      () => {
+        timedOut = true;
+        timer = null;
+        controller.abort(new Error(`Timeout after ${timeoutMs}ms`));
+      },
+      Math.max(0, remaining),
+    );
+  };
+  const stop = (): void => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = null;
+    remaining -= Date.now() - runningSince;
+  };
+  start();
 
   return {
     signal: controller.signal,
     isTimedOut: () => timedOut,
+    pause: stop,
+    resume: start,
     cleanup: () => {
-      clearTimeout(timer);
+      stop();
       externalSignal?.removeEventListener("abort", onExternalAbort);
     },
   };
@@ -375,8 +400,8 @@ export async function runHeadlessAsk(
     });
   }
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_ASK_TIMEOUT_MS;
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  const timeoutMs = options.timeoutMs;
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
     return record({
       schemaVersion: 1,
       command: "ask",
@@ -481,10 +506,48 @@ export async function runHeadlessAsk(
   }
 }
 
-/** ターン上限で止まったときの最終報告の依頼 (docs/headless-worker-efficiency-design.md §4.1) */
-function buildFinalReportPrompt(maxTurns: number): string {
+/**
+ * 呼び出し側が明示した時間上限で打ち切った後、 最終報告 1 回に与える猶予。
+ * 報告はキャッシュの効いた会話の末尾に短い依頼を足すだけなので生成量は小さいが、 遅いモデルも考えて長めにとる
+ */
+const FINAL_REPORT_GRACE_MS = 600_000;
+
+/**
+ * bash のコマンドが検証コマンドの一部 (先頭 2 語: `cargo test`・`npm test` など) を実行しているか。
+ * 検証はハーネスが行うのに、 ワーカーが自分で回してターンを使う (2026-12-14 実運用: 1 回の続き実行で 7 回)。
+ */
+export function overlapsVerifyCommand(bashCommand: string, verifyCommand: string): boolean {
+  const norm = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
+  const cmd = norm(bashCommand);
+  return verifyCommand
+    .split(/&&|\|\||;/)
+    .map((seg) => norm(seg).split(" ").slice(0, 2).join(" "))
+    .some((key) => key.length > 0 && cmd.includes(key));
+}
+
+function buildSubstitutedVerifyResult(command: string, report: VerificationReport): string {
+  const status = report.passed
+    ? "通過"
+    : report.timedOut
+      ? "失敗（タイムアウト）"
+      : `失敗（終了コード ${report.exitCode ?? "不明"}）`;
   return [
-    `[ハーネス] ターン上限 (${maxTurns}) に達したため、作業をここで止めます（利用者の発言ではありません）。`,
+    `[ハーネス] このコマンドは実行せず、代わりに検証コマンド \`${command}\` を実行しました（完了の判定はこの検証で行います）。`,
+    `結果: ${status}`,
+    "出力:",
+    "```",
+    report.output,
+    "```",
+    report.passed
+      ? "検証は通っています。依頼の作業が済んでいるなら、ツールを使わずにすぐ最終応答してください（再検証はしません）。"
+      : "出力のエラーをまとめて直し、直し終えたら最終応答してください（ハーネスがもう一度検証します）。",
+  ].join("\n");
+}
+
+/** 最終報告の依頼 (ターン上限・タイムアウト。 docs/headless-worker-efficiency-design.md §4.1) */
+function buildFinalReportPrompt(reason: string): string {
+  return [
+    `[ハーネス] ${reason}ため、作業をここで止めます（利用者の発言ではありません）。`,
     "ツールはもう使えません。オーケストレーターが続きを判断できるよう、次の 4 点だけを簡潔に報告してください。",
     "1. 済んだ変更（ファイルと要点）",
     "2. 終わっていない作業",
@@ -628,8 +691,8 @@ export async function runHeadlessExec(
   }
   const maxTurns = Math.min(MAX_ALLOWED_TURNS, Math.floor(rawMaxTurns));
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  const timeoutMs = options.timeoutMs;
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
     logTaskOnly();
     return makeInvalid(`timeoutMs は正の数である必要があります: ${String(options.timeoutMs)}`);
   }
@@ -748,9 +811,19 @@ export async function runHeadlessExec(
       let reachedModel = false;
       let verification: VerificationReport | null = null;
       const runVerify = deps.runVerifyCommand ?? runVerifyCommand;
+      // 最後の検証の後にファイルを変えたか (変えていなければ、 通過した検証を繰り返さない)
+      let changedSinceVerify = true;
       const verifyOnce = async (): Promise<VerificationReport> => {
         const cmd = verifyCommand as string;
-        const r = await runVerify(cmd, workspace.root, verifyTimeoutMs, abort.signal);
+        // 検証はハーネスの仕事なので、 呼び出し側が決めた時間上限に数えない (検証自体の上限は verifyTimeoutMs)
+        abort.pause();
+        let r: Awaited<ReturnType<VerifyCommandRunner>>;
+        try {
+          r = await runVerify(cmd, workspace.root, verifyTimeoutMs, abort.signal);
+        } finally {
+          abort.resume();
+        }
+        changedSinceVerify = false;
         verification = {
           command: cmd,
           passed: r.exitCode === 0 && !r.timedOut,
@@ -810,7 +883,8 @@ export async function runHeadlessExec(
             answer = response.content;
             messages.push({ role: "assistant", content: response.content });
             if (verifyCommand) {
-              const v = await verifyOnce();
+              const last = verification as VerificationReport | null;
+              const v = last?.passed && !changedSinceVerify ? last : await verifyOnce();
               if (!v.passed) {
                 // 結果を会話に残す (ターンが尽きても続き実行でそのまま直せるように)
                 messages.push({ role: "user", content: buildVerifyFailureMessage(verifyCommand, v) });
@@ -837,7 +911,16 @@ export async function runHeadlessExec(
               },
             };
             const toolStartedAt = Date.now();
-            const result = await executor.execute(tc, "cli");
+            // 検証コマンドと同じ確認を bash で回そうとしたら、 実行せずにハーネスの検証そのものを実行して全出力を返す。
+            // 注記だけでは無視され、 `| tail` で切った一部の確認を何度も往復していた (2026-12-14: 1 回の続き実行で 7 回)。
+            const bashCommand = tc.function.name === "bash" ? normalized.parsedArgs?.command : undefined;
+            const substitutedVerify =
+              verifyCommand && typeof bashCommand === "string" && overlapsVerifyCommand(bashCommand, verifyCommand)
+                ? await verifyOnce()
+                : null;
+            const result = substitutedVerify
+              ? { success: true, output: buildSubstitutedVerifyResult(verifyCommand as string, substitutedVerify) }
+              : await executor.execute(tc, "cli");
             logger?.logToolResult({
               toolCallId: tc.id,
               toolName: tc.function.name,
@@ -858,6 +941,7 @@ export async function runHeadlessExec(
               if (typeof targetPath === "string" && targetPath) {
                 changedFilesSet.add(targetPath);
               }
+              changedSinceVerify = true;
             }
 
             const toolContent = result.success
@@ -892,7 +976,7 @@ export async function runHeadlessExec(
         if (!completedLoop && !loopError) {
           // ターン上限: ツールなしの最終報告を 1 回だけ求める。 tools は同じ定義を送り toolChoice で止める
           // (定義を外すと前方一致が崩れ、 ローカル LLM の KV キャッシュが全損する)
-          messages.push({ role: "user", content: buildFinalReportPrompt(maxTurns) });
+          messages.push({ role: "user", content: buildFinalReportPrompt(`ターン上限 (${maxTurns}) に達した`) });
           try {
             logger?.nextTurn();
             logger?.logRequest(messages, resolved.model);
@@ -919,13 +1003,17 @@ export async function runHeadlessExec(
           } catch {
             // 報告が取れなくても、 上限到達として返す (answer は空のまま)
           }
+          let verifyPassedAtEnd = false;
           if (verifyCommand && !abort.signal.aborted) {
             // 最後の検証の後に直しているかもしれないので、 報告に添える結果は取り直す
-            await verifyOnce();
+            const last = verification as VerificationReport | null;
+            verifyPassedAtEnd = last?.passed && !changedSinceVerify ? true : (await verifyOnce()).passed;
           }
           loopError = {
             code: "MAX_TURNS_REACHED",
-            message: `最大ターン数 (${maxTurns}) に達しましたが作業が完了しませんでした。answer に済んだ作業と残りの報告があります。`,
+            message: `最大ターン数 (${maxTurns}) に達しましたが作業が完了しませんでした。answer に済んだ作業と残りの報告があります。${
+              verifyPassedAtEnd ? "検証コマンドは通過しています（残りが確認や仕上げだけなら完了と見なせます）。" : ""
+            }`,
             recovery:
               mode === "worktree"
                 ? "--max-turns を増やすか、タスクを分割して再実行してください。"
@@ -936,6 +1024,52 @@ export async function runHeadlessExec(
         loopError = classifyExecutionError(err, abort.isTimedOut(), Boolean(options.signal?.aborted));
       } finally {
         abort.cleanup();
+      }
+
+      // 時間切れ (外からの中断ではない) なら、 短い猶予で最終報告だけ取る。 報告なしだとオーケストレーターが読み直す羽目になる
+      if (loopError?.code === "TIMEOUT" && abort.isTimedOut() && !options.signal?.aborted && reachedModel) {
+        // 検証失敗の通知の直後に切れた場合もあるので、 利用者の発言を 2 つ続けない
+        appendUserTurn(
+          messages,
+          buildFinalReportPrompt(
+            `呼び出し側が指定した実行時間の上限 (${Math.round((timeoutMs ?? 0) / 1000)} 秒) に達した`,
+          ),
+        );
+        const grace = createCombinedAbort(FINAL_REPORT_GRACE_MS, options.signal);
+        try {
+          logger?.nextTurn();
+          logger?.logRequest(messages, resolved.model);
+          const report = await collectResponse(
+            resolved.provider.chatWithTools({
+              model: resolved.model,
+              messages,
+              tools: toolDefs,
+              toolChoice: "none",
+              stream: true,
+              signal: grace.signal,
+              ...samplingParams,
+            }),
+          );
+          usage = accumulateUsage(usage, report.usage);
+          logger?.logResponse({
+            model: resolved.model,
+            text: report.content || undefined,
+            ...usageLogFields(report.usage),
+            finishReason: report.finishReason,
+          });
+          answer = report.content;
+          messages.push({ role: "assistant", content: report.content });
+          if (mode !== "worktree") {
+            loopError = {
+              ...loopError,
+              recovery: `answer に済んだ作業と残りの報告があります。--resume ${sessionId} で続けてください（--timeout は省けば上限なし）。`,
+            };
+          }
+        } catch {
+          // 報告も取れなければ answer は空のまま (続き実行では報告の依頼の後から続く)
+        } finally {
+          grace.cleanup();
+        }
       }
 
       let worktreeInfo: HeadlessWorktreeInfo | null = null;

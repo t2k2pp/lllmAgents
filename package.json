@@ -22,6 +22,7 @@
     "prepare": "node scripts/install-git-hooks.mjs",
     "setup:git-hooks": "node scripts/install-git-hooks.mjs",
     "sync:skills": "node scripts/sync-skills.js --verbose",
+    "install:orchestrator-skill": "node scripts/install-orchestrator-skill.mjs",
     "validate:skills": "node scripts/validate-skill.mjs --root src/skills/builtin --root .localllm/skills --root .claude/skills",
     "validate:version": "node scripts/validate-version.mjs",
     "validate:package": "node scripts/validate-npm-package.mjs",

@@ -138,7 +138,7 @@ export class LocalllmMcpServer {
             timeout_ms: {
               type: "integer",
               minimum: 1,
-              description: "Execution timeout in milliseconds (default: 300000).",
+              description: "Stop after this many milliseconds (default: no limit; local models are slow).",
             },
           },
           required: ["prompt"],
@@ -210,7 +210,8 @@ export class LocalllmMcpServer {
             timeout_ms: {
               type: "integer",
               minimum: 1,
-              description: "Execution timeout in milliseconds (default: 600000).",
+              description:
+                "Stop the run after this many milliseconds (default: no limit; local models are slow and a hung server is detected by the transport). Harness verification time is not counted.",
             },
             verify_cmd: {
               type: "string",
@@ -220,13 +221,13 @@ export class LocalllmMcpServer {
             verify_timeout_ms: {
               type: "integer",
               minimum: 1,
-              description: "Timeout for verify_cmd in milliseconds (default: 600000).",
+              description: "Timeout for one verify_cmd run in milliseconds (default: 1800000).",
             },
             context_files: {
               type: "array",
               items: { type: "string" },
               description:
-                "Files (`path` or `path:start-end`, inside cwd) preloaded into the first prompt with line numbers, so the worker does not spend turns reading them.",
+                "Files inside cwd preloaded into the first prompt with line numbers, so the worker does not spend turns reading them: `path`, `path:start-end` (rejected if beyond the file), or `path#heading` (the Markdown section whose heading contains the text; prefer this for design docs instead of guessing line numbers).",
             },
             resume_session_id: {
               type: "string",

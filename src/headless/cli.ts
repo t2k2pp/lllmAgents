@@ -3,6 +3,7 @@
  * 設計: docs/headless-and-mcp-server-design.md §5
  */
 
+import * as fs from "node:fs";
 import { type HeadlessRunnerDeps, runHeadlessAsk, runHeadlessExec } from "./runner.js";
 import { withStdoutGuard } from "./stdio-guard.js";
 import type {
@@ -57,7 +58,7 @@ Options:
       --max-tokens <N>      Maximum completion tokens
       --no-thinking         Disable thinking/reasoning output if supported
       --output-format <fmt> text | json (default: text)
-      --timeout <sec>       Timeout in seconds (default: 300)
+      --timeout <sec>       Stop after this many seconds (default: no limit)
   -h, --help                Show this help and exit
 `;
 
@@ -74,17 +75,23 @@ Options:
       --max-turns <N>                  Maximum agent turns 1..30 (default: 15)
       --cwd <path>                     Working directory (default: current directory)
       --system <text>                  Append system instruction
+      --system-file <path>             Append system instruction read from a UTF-8 file (avoids shell quoting
+                                       and command-line length limits; cannot be combined with --system)
       --expected-file <path>           Expected output file path for validation
       --expected-contains <regex>      Required regex inside expected file
       --expected-response-contains <regex>  Required regex in final answer
       --expected-min-bytes <N>         Minimum byte size for expected file
       --verify-cmd <command>           Command the harness runs when the worker finishes (edit / worktree).
                                        On failure its output is given back to the worker (uses remaining turns)
-      --verify-timeout <sec>           Timeout for --verify-cmd in seconds (default: 600)
-      --context-file <path[:a-b]>      Preload a file (or line range) into the first prompt (repeatable)
+      --verify-timeout <sec>           Timeout for one --verify-cmd run in seconds (default: 1800)
+      --context-file <path[:a-b]|path#heading>
+                                       Preload a file, a line range, or a Markdown section into the first
+                                       prompt (repeatable). An out-of-range line range is rejected
       --resume <sessionId>             Continue a previous exec conversation (read-only / edit)
       --output-format <fmt>            text | json (default: text)
-      --timeout <sec>                  Timeout in seconds (default: 600)
+      --timeout <sec>                  Stop the run after this many seconds (default: no limit; local models are
+                                       slow, and a hung server is detected by the transport). Harness
+                                       verification time is not counted
   -h, --help                           Show this help and exit
 `;
 
@@ -296,7 +303,29 @@ export function parseExecArgs(args: string[]): ParsedExecArgs {
     if (arg === "--system" || arg.startsWith("--system=")) {
       const val = readFlagValue(args, i, "--system");
       if ("error" in val) return { ok: false, error: val.error, outputFormat: detectedFormat };
+      if (options.system !== undefined) {
+        return { ok: false, error: "--system と --system-file は同時に指定できません。", outputFormat: detectedFormat };
+      }
       options.system = val.value;
+      i = val.nextIndex;
+      continue;
+    }
+
+    if (arg === "--system-file" || arg.startsWith("--system-file=")) {
+      const val = readFlagValue(args, i, "--system-file");
+      if ("error" in val) return { ok: false, error: val.error, outputFormat: detectedFormat };
+      if (options.system !== undefined) {
+        return { ok: false, error: "--system と --system-file は同時に指定できません。", outputFormat: detectedFormat };
+      }
+      try {
+        options.system = fs.readFileSync(val.value, "utf-8").replace(/^\uFEFF/, "");
+      } catch (err) {
+        return {
+          ok: false,
+          error: `--system-file を読めません: ${val.value} (${err instanceof Error ? err.message : String(err)})`,
+          outputFormat: detectedFormat,
+        };
+      }
       i = val.nextIndex;
       continue;
     }

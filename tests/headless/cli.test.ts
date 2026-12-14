@@ -442,3 +442,22 @@ describe("headless exec の効率化オプション (docs/headless-worker-effici
     expect(json.error.message).toContain("見つかりません");
   });
 });
+
+describe("headless exec の --system-file", () => {
+  it("ファイルから system を読み (BOM を除く)、 --system との同時指定と読めないファイルを拒否する", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sysfile-"));
+    const file = path.join(dir, "worker-system.md");
+    fs.writeFileSync(file, '﻿# Rules\nuse "quotes" freely\n', "utf-8");
+    try {
+      expect(parseExecArgs(["--system-file", file])).toMatchObject({
+        ok: true,
+        options: { system: '# Rules\nuse "quotes" freely\n' },
+      });
+      expect(parseExecArgs(["--system-file", file, "--system", "x"]).ok).toBe(false);
+      expect(parseExecArgs(["--system", "x", "--system-file", file]).ok).toBe(false);
+      expect(parseExecArgs(["--system-file", path.join(dir, "missing.md")]).ok).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -33,4 +33,13 @@
 - [x] `npm run lint`・`npm run test:coverage`・`npm run test:e2e`
 - [x] `npm run build` 後に実機（Gufo）で `exec --verify-cmd --context-file` と `--resume` を確認
 - [x] 正典設計書（headless-and-mcp-server-design.md §5・§6）と CHANGELOG を更新
-- [ ] コミット・push・CI
+- [x] コミット・push（`e339ebd`）。CI は手元に gh が無く未確認
+
+### M4: 実運用の振り返り（設計書 §9）
+- [x] 事前読込: ファイル外の行範囲を拒否、`path#見出し` の節指定
+- [x] bash で検証と同じ確認をしようとしたらハーネスの検証に置き換える（通過後に変更なしなら再検証しない）、上限時に検証通過を明記
+- [x] 全体の時間上限を既定で外す（固まりは通信層が検出）。明示した上限でも検証時間は数えない。打ち切り時は最終報告
+- [x] `--system-file`（PowerShell 5.1 の引用符・コマンドライン長の問題を避ける）
+- [x] Skill の正本を `integrations/orchestrator-skills/` に置き、`npm run install:orchestrator-skill` で Gemini・Claude Code へ配る
+- [x] スクリプト: CLI のパスを配布時に埋め込み (`LOCALLLM_CLI` で上書き可)、PowerShell 5.1 の引用符エスケープ、時間上限は指定時だけ、system はファイルで渡す
+- [ ] コミット・push
