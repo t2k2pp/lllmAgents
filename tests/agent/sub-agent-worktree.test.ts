@@ -105,7 +105,10 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe("SubAgentManager worktree lifecycle", () => {
+// 実 git を 1 テストで数十回起動する統合テスト (task/list/output/diff/apply は 64 回)。 Windows はプロセス起動が重く、
+// 単独では 2〜4 秒でも全体実行の並列負荷では 10 秒前後になり、 単体テスト向けの既定 10 秒を超えて落ちていた
+// (2026-12-14 実測: 変更なしの main でも 10.6 秒で失敗)。 個別に付けると付け忘れるので、 このファイルの全テストにそろえる。
+describe("SubAgentManager worktree lifecycle", { timeout: 30_000 }, () => {
   it("二つの並列agentが同名relative fileを独立編集し、mainは明示applyまで不変", async () => {
     const { repo, manager } = setup();
     const results = await manager.launchParallel([
