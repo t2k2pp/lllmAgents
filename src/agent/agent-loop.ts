@@ -9,6 +9,8 @@ import { globalCostCalculator } from "../cost/cost-calculator.js";
 // プロンプト表示中はライブ領域を排他所有する (docs/tui-alternate-screen.md §4.3)
 import { select } from "../cli/prompt-gate.js";
 import { screen } from "../cli/screen-manager.js";
+import type { ModelRouter, RouteHost } from "../model-selector/model-router.js";
+import { getSubAgentManager } from "../tools/definitions/task.js";
 import { prewarmIndicator } from "../cli/prewarm-indicator.js";
 import { nonTTYReader } from "../utils/non-tty-reader.js";
 import { marked } from "marked";
@@ -541,6 +543,10 @@ export class AgentLoop {
   /** context整理・分類器を含む全main LLM chat経路をrun gateで包んだprovider。 */
   private provider: LLMProvider;
   private runApiGate: RunApiGate;
+  /** 計画 (ToDo の用途) に沿ったモデルの切り替え。 docs/model-selector-integration.md */
+  private modelRouter: ModelRouter | null = null;
+  /** ModelRouter が接続先を替えている最中。 このときの setProvider はホームの変更として扱わない */
+  private routing = false;
   /** resume開始直前のpairing済み履歴。例外時に未確定tool callをmemoryへ残さないためのrollback元。 */
   private durableResumeBaseline: SessionData | null = null;
 
@@ -908,6 +914,7 @@ export class AgentLoop {
     if (this.imageInputPending) await this.imageInputPending;
     this.currentSource = options?.source ?? "cli";
     this.runApiGate.beginRun(this.currentSource);
+    this.modelRouter?.beginRequest();
     this.isProcessing = true;
     this._aborted = false;
     this._circuitBreak = null;
@@ -1082,6 +1089,8 @@ export class AgentLoop {
       const pauseAtBoundaryIfRequested = async (nextIteration: number): Promise<boolean> => {
         if (!this.runApiGate.isPauseRequested()) return true;
         applyPendingSteering("tool");
+        // 再開時の照合はホームで行うので、 切り替え先からホームへ戻してから保存する
+        this.modelRouter?.restoreHome(this.routeHost());
         const liveBinding = this.liveBinding;
         if (!liveBinding) {
           this.runApiGate.resume();
@@ -1194,6 +1203,15 @@ export class AgentLoop {
         while (!success) {
           // context整理中やconnection retry待ちにpause要求が届いた場合も、次のmain APIを出す前に保存する。
           if (!(await pauseAtBoundaryIfRequested(iteration))) return;
+          // 使うモデルを ToDo の用途で決める (docs/model-selector-integration.md §2.1)。 枠が変わりうるので、 整理の判定より前に行う。
+          // 依頼の最初の呼び出し (利用者への返事の始まり) はホームで行う
+          await this.modelRouter?.beforeMainCall(this.routeHost(), getCurrentTodos(), iteration === startIteration);
+          if (this._aborted) {
+            console.log(chalk.yellow("\n  (処理を中断しました)"));
+            this.appendAbortMarker("");
+            this.recordSpanEnd("user_abort");
+            return;
+          }
           // 規則 2 の記録済みの強い区切り (ToDo の全部完了・Goal の達成) と規則 1 (docs/context-reduction-redesign.md §4.4)。
           // 規則 1: 本体呼び出しの直前に P + R > W なら、 先に整理イベントを行う。 失敗したら入らない呼び出しは送らずに止める。
           // 状態通知の添付 (attachDynamicContext) より前に判定する (要約の呼び出しは、 前回の本体呼び出しの並びをそのまま
@@ -2691,6 +2709,8 @@ export class AgentLoop {
       this.events.emit("assistant_text", { text: report, final: true });
       this.recordSpanEnd("max_iterations");
     } finally {
+      // 依頼が終われば、 成功・失敗・中断のどれでもホームへ戻す (docs/model-selector-integration.md §2)
+      this.modelRouter?.restoreHome(this.routeHost());
       const pauseBeforeFinish = this.runApiGate.finishRun();
       if (pauseBeforeFinish.state === "pause_requested") {
         console.log(chalk.dim("  ✓ runが次のAPIを必要とせず完了したため、一時停止の予約を終了しました。"));
@@ -5020,6 +5040,8 @@ export class AgentLoop {
     // 出力の見込み (予約 R) は前のモデルの出力から作らない
     this.recentMainOutputs = [];
     logger.info(`[capability] ${formatCapabilityLabel(this.capability, model)} (${this.capability.reason})`);
+    // 利用者がメインのモデルを替えた。 計画に沿った切り替えの戻り先 (ホーム) も替える
+    if (this.modelRouter && this.liveEndpoint) this.modelRouter.setHome(this.liveEndpoint, this.rawProvider);
     // model は送り方の設定に入る。 先読みの並びは古くなる (§9.5)
     this.invalidatePrewarm("model を替えたため");
     // 画像を見られるかはモデルごとに違う。 判定し直す (次の run() の頭で待つ)
@@ -5055,8 +5077,45 @@ export class AgentLoop {
     // 接続先・モデルが替わりうるので、 出力の見込み (予約 R) は作り直す
     this.recentMainOutputs = [];
     logger.info(`[capability] ${formatCapabilityLabel(this.capability, this.model)} (${this.capability.reason})`);
+    // 利用者がメインの接続先を替えた (ModelRouter の切り替えではない)。 戻り先 (ホーム) も替える
+    if (!this.routing && this.modelRouter && this.liveEndpoint) this.modelRouter.setHome(this.liveEndpoint, provider);
     // 画像を見られるかは接続先・モデルごとに違う。 判定し直す (次の run() の頭で待つ)
     void this.refreshImageInput();
+  }
+
+  /** 計画に沿ったモデルの切り替えを有効にする (docs/model-selector-integration.md)。 起動時に index.ts が呼ぶ */
+  setModelRouter(router: ModelRouter): void {
+    this.modelRouter = router;
+    if (this.liveEndpoint) router.setHome(this.liveEndpoint, this.rawProvider);
+  }
+
+  getModelRouter(): ModelRouter | null {
+    return this.modelRouter;
+  }
+
+  private routeHost(): RouteHost {
+    return {
+      conversationTokens: () => Math.max(this.lastPromptTokens, estimateMessageTokens(this.history.getMessages())),
+      switchTo: (provider, endpoint) => {
+        this.routing = true;
+        try {
+          this.setProvider(provider, endpoint.model, endpoint);
+        } finally {
+          this.routing = false;
+        }
+        getSubAgentManager()?.setProvider(provider, endpoint.model);
+      },
+      aborted: () => this._aborted,
+      say: (message, level) => {
+        console.log(level === "warn" ? chalk.yellow(`  ${message}`) : chalk.cyan(`  ${message}`));
+        this.notice(level, message);
+      },
+      waiting: (message) => {
+        if (!screen.isAlternate()) return;
+        if (message === null) screen.clearTransientStatus();
+        else screen.updateTransientStatus(message);
+      },
+    };
   }
 
   /**

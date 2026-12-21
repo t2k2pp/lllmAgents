@@ -40,6 +40,7 @@ const SECRET_PATHS: ReadonlyArray<ReadonlyArray<string>> = [
   ["slack", "botToken"],
   ["slack", "appToken"],
   ["imageGen", "profiles", "*", "apiKey"],
+  ["modelSelector", "token"],
 ];
 
 type PlainObject = Record<string, unknown>;

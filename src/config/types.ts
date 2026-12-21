@@ -467,8 +467,21 @@ export interface ImageGenConfig {
   profiles: ImageGenProfile[];
 }
 
+/** mcp_model_selector (ローカル LLM の起動管理サーバー) との連携。 docs/model-selector-integration.md */
+export interface ModelSelectorConfig {
+  /** 例: http://192.0.2.10:9300 */
+  url: string;
+  /** 平文・env:VAR・file:/path のどれか (credentials.json に分けて保存する) */
+  token?: string;
+  /** 計画 (ToDo の用途) に沿ってモデルを切り替える。 既定 true */
+  planRouting?: boolean;
+  /** 最後に /llm use・起動時の確認で選んだプリセット (起動時の確認の既定値) */
+  lastPreset?: string;
+}
+
 export interface Config {
   mainLLM: LLMEndpoint;
+  modelSelector?: ModelSelectorConfig;
   visionLLM: LLMEndpoint | null;
   secondLLM: SecondLLMConfig | null;
   security: SecurityConfig;

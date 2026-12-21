@@ -196,6 +196,7 @@ localllm mcp serve --cwd /path/to/workspace --default-mode read-only
 | `/prewarm` | 今の会話を今のうちにサーバへ読み込ませる（先読み。次の依頼の始まりと同じ判定で必要なら先に整理してから送る。席を外す前などに）。`/prewarm on` / `off` で自動の先読み（整理・再開の後）を入切（既定は切、設定 `context.prewarm.auto` に保存）、`/prewarm status` で様子。詳細: docs/context-reduction-redesign.md §9 |
 | `/handoff` | 引き継ぎメモを残してコンテキストをリセット（手動のリセット。区切りでの自動リセットは無い）。`/handoff dry` でメモを表示するだけ（リセットしない）。メモの生成に失敗した場合は履歴を変更しない。詳細: docs/handoff-design.md |
 | `/model` | 現在のモデル情報 / `/model list` / `/model <name>` / `/model host <ホスト>` / `/model port <番号>` / `/model provider <type>` / `/model context <値>`。 新規追加は `/models` → Add new、 temperature 等・特性説明の編集は `/models` → Edit |
+| `/llm` | ローカル LLM の起動管理サーバー (mcp_model_selector) でモデルを選ぶ。 `/llm use <用途かプリセット> [--replace]` で起動してメインにする、 `/llm presets` / `/llm stop <ID>` / `/llm route on\|off` (計画に沿った切り替えの入切)。 詳細: docs/model-selector-integration.md |
 | `/model second` | セカンドLLM管理 (`enable` / `disable` / `list` / `model <名前>` / `context` / `host` / `port` / `provider`) |
 | `/model vision` | Vision LLM管理 (`list` / `context` / `clear`) |
 | `/swap` | メインLLM ⇔ セカンドLLM を入れ替え (`-y` で確認なし) |

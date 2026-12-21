@@ -40,7 +40,11 @@ import { bashTool } from "./tools/definitions/bash.js";
 import { webFetchTool } from "./tools/definitions/web-fetch.js";
 import { createWebSearchTool } from "./tools/definitions/web-search.js";
 import { sandboxInfoTool } from "./tools/definitions/sandbox-info.js";
-import { todoAppendTool, todoMarkTool, todoDeleteTool } from "./tools/definitions/todo-write.js";
+import { todoAppendTool, todoMarkTool, todoDeleteTool, enableTodoPurposes } from "./tools/definitions/todo-write.js";
+import { isLocalProvider } from "./config/types.js";
+import { ModelRouter } from "./model-selector/model-router.js";
+import { createSelectorClient } from "./model-selector/selector-client.js";
+import { ensureMainModelAtStartup } from "./model-selector/startup-check.js";
 import { askUserTool } from "./tools/definitions/ask-user.js";
 import { createBrowserTools } from "./tools/definitions/browser.js";
 import { createComputerTools } from "./tools/definitions/computer.js";
@@ -375,6 +379,44 @@ async function main(): Promise<void> {
         `  暗号化キーの場合、合言葉が間違っている可能性があります。\n`,
     );
     process.exit(1);
+  }
+
+  // 管理サーバー (mcp_model_selector) との連携 (docs/model-selector-integration.md)。 設定が無ければ何もしない
+  const selectorClient = createSelectorClient(config);
+  if (selectorClient && process.stdout.isTTY && isLocalProvider(config.mainLLM.providerType)) {
+    // メインのモデルにつながらなければ、 起動するか尋ねる (§5)。 /llm use と同じく設定に保存して反映する
+    if (!(await provider.testConnection().catch(() => false))) {
+      if ((await ensureMainModelAtStartup(config, selectorClient)) === "changed") {
+        saveConfig(config);
+        try {
+          reconcileSlotsFromConfig(config);
+        } catch {
+          /* ignore */
+        }
+        provider = createProvider(config.mainLLM, sharedPassphrase);
+      }
+    }
+  }
+  // 用途の一覧は起動時に 1 回だけ取得し、 ToDo のツール定義に入れる (セッションの途中では変えない。 §2.5)
+  let modelRouter: ModelRouter | null = null;
+  if (selectorClient) {
+    const purposes = await selectorClient.purposes(3000).then(Object.keys, (e: Error) => {
+      console.log(chalk.yellow(`  管理サーバーから用途の一覧を取得できません: ${e.message}`));
+      return [] as string[];
+    });
+    const router = new ModelRouter({
+      client: selectorClient,
+      createProvider: (endpoint) => createProvider(endpoint),
+      purposes,
+      enabled: config.modelSelector?.planRouting !== false,
+    });
+    enableTodoPurposes(purposes, (requested) => router.effectivePurpose(requested));
+    modelRouter = router;
+    console.log(
+      chalk.dim(
+        `  モデルの管理サーバー: ${selectorClient.url}${purposes.length > 0 ? ` (用途: ${purposes.join(", ")}${router.enabled ? "" : "。計画に沿った切り替えは切"})` : ""}`,
+      ),
+    );
   }
 
   // ModelResolver に合言葉を預ける (docs/model-orchestration.md §3.4)。
@@ -754,6 +796,7 @@ async function main(): Promise<void> {
   // 起動時の provider は config.mainLLM から作っているので、実行中バインディングとして記録する
   // (docs/model-apply-immediacy.md §3.1)。これが無いと「設定したのに反映されていない」を検出できない。
   agent.setLiveBinding(config.mainLLM);
+  if (modelRouter) agent.setModelRouter(modelRouter);
 
   // メインのモデルが画像を見られるか (ツール結果の画像を会話に載せるか) を判定して表示する
   // (docs/in-context-vision-design.md §2)。 判定できなければ理由を出し、 画像は載せない

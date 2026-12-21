@@ -4263,6 +4263,7 @@ export class REPL {
           skillRegistry: this.skillRegistry,
           workflowLearner: this.workflowLearner,
           mcpManager: this.mcpManager,
+          applyMainLLMEndpoint: () => this.applyMainLLMEndpoint(),
         },
         args,
       );

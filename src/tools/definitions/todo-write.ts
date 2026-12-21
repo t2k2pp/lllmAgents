@@ -18,6 +18,46 @@ export interface TodoItem {
    * docs/archive/todo-request-elaboration.md 第 3 段 項目 15
    */
   round?: number;
+  /**
+   * 作業の種類 (coding など)。 この項目が in_progress の間だけ、 ハーネスがその用途のモデルに切り替える。
+   * docs/model-selector-integration.md §2
+   */
+  purpose?: string;
+}
+
+/**
+ * 用途を書けるようにする (docs/model-selector-integration.md)。 起動時に 1 回だけ呼ぶ。
+ * ツール定義はプロンプトの前方に入るので、 セッションの途中では変えない。
+ * resolve は、 書かれた用途を実際に記録する用途に置き換える (切り替え先のモデルには用途を変えさせない)。
+ */
+let purposeResolver: ((requested: string | undefined) => string | undefined) | null = null;
+
+function todoItemProperties(): Record<string, unknown> {
+  const params = todoAppendTool.definition.function.parameters as {
+    properties: { items: { items: { properties: Record<string, unknown> } } };
+  };
+  return params.properties.items.items.properties;
+}
+
+/** enableTodoPurposes を取り消す (テスト用。 ツール定義はモジュール共有なので、 次のテストへ持ち越さない) */
+export function disableTodoPurposes(): void {
+  purposeResolver = null;
+  delete todoItemProperties().purpose;
+}
+
+export function enableTodoPurposes(
+  purposes: string[],
+  resolve: (requested: string | undefined) => string | undefined,
+): void {
+  if (purposes.length === 0) return;
+  purposeResolver = resolve;
+  todoItemProperties().purpose = {
+    type: "string",
+    enum: purposes,
+    description:
+      "作業の種類。 計画を立てるときに、 その作業に合うものを選ぶ。 この項目が in_progress の間だけ、 ハーネスがその種類に向いたモデルに切り替える。 " +
+      "完了・blocked にすると元のモデルに戻る。 省略すると今のモデルのまま進める",
+  };
 }
 
 // In-memory todo list for the session
@@ -101,7 +141,7 @@ function isActive(t: TodoItem): boolean {
 function renderTodoLine(t: TodoItem, idx: number): string {
   const icon =
     t.status === "completed" ? "[x]" : t.status === "in_progress" ? "[>]" : t.status === "blocked" ? "[!]" : "[ ]";
-  return `${idx + 1}. ${icon} ${t.content} (id: ${t.id})`;
+  return `${idx + 1}. ${icon} ${t.content} (id: ${t.id}${t.purpose ? `, 用途: ${t.purpose}` : ""})`;
 }
 
 /**
@@ -250,7 +290,8 @@ export const todoAppendTool: ToolHandler = {
           ? (r.status as TodoStatus)
           : ("pending" as TodoStatus);
       if (!content) continue;
-      added.push({ id: generateTodoId(), content, status, round: currentRound });
+      const purpose = purposeResolver?.(typeof r.purpose === "string" ? r.purpose : undefined);
+      added.push({ id: generateTodoId(), content, status, round: currentRound, ...(purpose ? { purpose } : {}) });
     }
     todos.push(...added);
     notifyTodoChange(before);

@@ -22,6 +22,7 @@ import { runControlCommand } from "./run-control.js";
 import { contextCommand } from "./context.js";
 import { compactCommand } from "./compact.js";
 import { prewarmCommand } from "./prewarm.js";
+import { llmCommand } from "./llm.js";
 
 const COMMANDS: ReplCommandDef[] = [
   parallelCommand,
@@ -37,6 +38,7 @@ const COMMANDS: ReplCommandDef[] = [
   contextCommand,
   compactCommand,
   prewarmCommand,
+  llmCommand,
 ];
 
 let lookupCache: Map<string, ReplCommandDef> | null = null;

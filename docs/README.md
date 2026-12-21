@@ -93,6 +93,7 @@ Status の記載が無いものは `implemented`。
 | [model-registry.md](model-registry.md) | | Model Registry (登録一覧 + main / second / vision のスロット。 `/models`) |
 | [model-orchestration.md](model-orchestration.md) | | 任意のスロットとサブエージェントの結び付け |
 | [model-apply-immediacy.md](model-apply-immediacy.md) | | モデル設定の即時反映と設定のずれの表示 |
+| [model-selector-integration.md](model-selector-integration.md) | implemented | 起動管理サーバーでのモデルの選び分け (`/llm`・起動時の確認・計画に沿った切り替え) |
 | [v030_second_llm_design.md](v030_second_llm_design.md) | | セカンド LLM (相談 / エージェント / Evaluator への委任) |
 | [main_second_swap_design.md](main_second_swap_design.md) | | `/swap` (メイン ⇔ セカンドの入れ替え) |
 | [llm-profile-descriptions.md](llm-profile-descriptions.md) | | モデル特性の説明 (委任先を選ぶ材料) |

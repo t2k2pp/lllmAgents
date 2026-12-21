@@ -30,6 +30,8 @@ export interface ReplCommandContext {
   skillRegistry?: SkillRegistry;
   workflowLearner?: WorkflowLearner;
   mcpManager?: MCPManager;
+  /** config.mainLLM を保存した後に、 実行中へ反映する (/model と同じ経路。 docs/model-apply-immediacy.md) */
+  applyMainLLMEndpoint?(): Promise<boolean>;
 }
 
 /** 補完候補1件。completer.ts の CommandDef と同形 */

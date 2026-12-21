@@ -12,7 +12,9 @@ import path from "node:path";
 
 // テストファイルごとに新しい空フォルダにすると、 Git Bash が起動のたびにホームの初期化を行って最初の出力が
 // 遅れ、 時間に敏感な bash テスト (idleTimeout 250ms) が落ちる。 一時フォルダ内の固定パスを使い回す。
-const fakeHome = path.join(os.tmpdir(), "localllm-test-home");
+// ただしワーカーごとに分ける。 セッションのログのファイル名は秒単位の時刻なので、 共有すると同じ秒に始まった
+// 別ワーカーのテストの記録が同じファイルに混ざる (2026-12-22: side-call.test.ts に prewarm.test.ts の記録が混入)
+const fakeHome = path.join(os.tmpdir(), `localllm-test-home-${process.env.VITEST_POOL_ID ?? "0"}`);
 fs.mkdirSync(fakeHome, { recursive: true });
 process.env.HOME = fakeHome;
 process.env.USERPROFILE = fakeHome;

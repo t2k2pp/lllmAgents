@@ -505,6 +505,17 @@ Obsidian Vault をナレッジベースとして使用する。設計詳細は [
 
 CLIコマンド `/knowledge vault <path>` でも設定可能。設定するとナレッジツール (`knowledge_save`, `knowledge_search`) が有効になる。
 
+## modelSelector — ローカル LLM の起動管理サーバー
+
+[mcp_model_selector](https://github.com/t2k2pp/mcp_model_selector) と連携し、 `/llm` でモデルを選ぶ・起動時にメインのモデルが動いていなければ起動するか尋ねる・計画 (ToDo の用途) に沿ってモデルを切り替える。 設計: [model-selector-integration.md](model-selector-integration.md)。 無ければこれらは全部止まる。
+
+| キー | 型 | 既定 | 説明 |
+|---|---|---|---|
+| `url` | string | (必須) | 管理サーバーの URL。 例 `http://192.0.2.10:9300` |
+| `token` | string | (必須) | 平文・`env:VAR`・`file:/path` のどれか。 平文は credentials.json に分けて保存される |
+| `planRouting` | boolean | `true` | 計画に沿った切り替え。 `/llm route on\|off` でも変えられる |
+| `lastPreset` | string | なし | 最後に選んだプリセット (起動時の確認の既定値)。 自動で書かれる |
+
 ## その他のトップレベル設定
 
 | キー | 型 | デフォルト | 説明 |
