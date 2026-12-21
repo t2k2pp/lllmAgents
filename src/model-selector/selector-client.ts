@@ -12,7 +12,7 @@ export interface SelectorInstance {
   purposes: string[];
   state: "starting" | "ready" | "stopping" | "failed";
   managed: boolean;
-  engine: "llamacpp" | "gufo";
+  engine: "llamacpp" | "gufo" | "vllm";
   baseUrl: string;
   port: number;
   model: string | null;
