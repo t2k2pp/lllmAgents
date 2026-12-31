@@ -17,7 +17,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      # Dependabot が作る PR のコミットは英語の定型文で、この規則の対象外とする。
+      # ジョブごと外すと needs で待つ package-smoke も skip されるため、この段だけを外す。
+      # main への push では作者を問わず検査するので、取り込むときは規則に沿った
+      # メッセージを付けて squash する。
       - name: Validate introduced commit messages
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           BEFORE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           AFTER_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
